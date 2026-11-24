@@ -16,6 +16,8 @@ I build them with Claude Code, which does most of the typing. Decisions that wer
 
 ## The projects
 
+I also built a lead router on Palantir Foundry in October 2026. Its case study is on [my site](https://juddgurtman.com/work/lead-router/), and the Foundry code is not in this repo.
+
 | Project | What it does | Measured result, with its run | Status | Links |
 |---|---|---|---|---|
 | **Code fixer** | Takes a small Python repo whose tests fail and hands back a patch, checked by a fresh test run in a locked-down container | **9 of 10** held-out bugs fixed, at $0.078 a fix. The set ran once, after all tuning, and it's only 10 cases. (Runs [`eval-20261002-131217`](apps/code-fixer/sample-runs/eval-20261002-131217/) and [`-155904`](apps/code-fixer/sample-runs/eval-20261002-155904/), re-graded with hidden tests in [`regrade-20261005-104714`](apps/code-fixer/sample-runs/regrade-20261005-104714/)) | Ship #3, 2026-10-02 | [README](apps/code-fixer/README.md) · [design](apps/code-fixer/DESIGN.md) · [write-up](apps/code-fixer/WRITEUP.md) · [post](https://www.linkedin.com/feed/update/urn:li:activity:7512931554109685760/) |
