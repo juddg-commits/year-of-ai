@@ -39,4 +39,4 @@ path = "mcp_fleet/__init__.py"
 packages = ["mcp_fleet"]
 
 [tool.hatch.build.targets.sdist]
-include = ["mcp_fleet", "README.md", "LICENSE", "pyproject.toml"]
+include = ["mcp_fleet", "tests", "README.md", "LICENSE", "pyproject.toml"]

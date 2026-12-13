@@ -449,6 +449,7 @@ class Startup(unittest.TestCase):
         load.assert_not_called()
 
 
+@unittest.skipUnless(REPO_TOML.exists(), "the repo's fleet.toml isn't here (run from the sdist)")
 class TheRepoFleet(unittest.TestCase):
     """The repo's own fleet.toml, with a fake runner: the three tools Mother had, plus run_in_sandbox."""
 
