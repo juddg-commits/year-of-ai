@@ -356,6 +356,85 @@ class FromTheToml(unittest.TestCase):
         self.assertEqual(text, "? · unknown · ?s\n\n{'a': 1}")
 
 
+class PathContainment(unittest.TestCase):
+    """A path argument can't name a folder of secrets (~/.ssh, ~/.aws...), the home folder that holds
+    them, or a folder outside its `within`. Against a fake home folder, so it's the same on any machine."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.home = self.root / "home"
+        for rel in [".ssh", ".aws", ".config/gh", ".docker", "code/repo/src", "elsewhere"]:
+            (self.home / rel).mkdir(parents=True)
+        (self.home / ".aws" / "credentials").write_text("not-a-real-key")
+        (self.home / ".zshrc").write_text("")
+        (self.home / "code" / "keys").symlink_to(self.home / ".ssh")
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tool(self, fleet_settings: str = "", within: str = "") -> registry.Fleet:
+        return fleet_with(f"""
+            [fleet]
+            {fleet_settings}
+            [tools.echo]
+            description = "Echo its argv."
+            command = [{sys.executable!r}, "-c", "import json, sys; print(json.dumps({{'status': 'ok', 'output': sys.argv[-1]}}))"]
+            timeout_seconds = 30
+            [tools.echo.args.repo]
+            type = "path"
+            positional = true
+            {within}
+        """, self.root)
+
+    def call(self, fleet: registry.Fleet, path) -> str:
+        started = []
+        real_run = runner.run
+
+        async def spy(argv, *a, **kw):
+            started.append(argv)
+            return await real_run(argv, *a, **kw)
+
+        with mock.patch.object(runner, "run", spy):
+            result = asyncio.run(server.build(fleet).call_tool("echo", {"repo": str(path)}))
+        text = result.content[0].text
+        if result.is_error:
+            self.assertEqual(started, [], "an agent started for a refused path")
+            raise ToolError(text)
+        return text.split("\n\n", 1)[1]
+
+    def test_a_projects_folder_under_home_is_fine(self):
+        fleet = self.tool()
+        self.assertEqual(self.call(fleet, self.home / "code" / "repo"), str(self.home / "code" / "repo"))
+        self.assertEqual(self.call(fleet, self.home / "code" / "repo" / "src"), str(self.home / "code" / "repo" / "src"))
+
+    def test_secret_folders_and_what_holds_them_are_refused(self):
+        fleet = self.tool()
+        for path, message in [(self.home / ".aws", "home/.aws may hold secrets"), (self.home / ".ssh", "may hold secrets"),
+                              (self.home / ".config" / "gh", "is inside .*/home/.config"),
+                              (self.home / ".docker", "may hold"), (self.home / "code" / "keys", "home/.ssh may hold"),
+                              (self.home, "holds .*/home/\\."), (self.root, "holds"), (Path("/"), "holds"),
+                              ("~/.aws", "may hold secrets, so the server refuses it .deny_paths entry '~/.\\*'")]:
+            with self.subTest(path=path), self.assertRaisesRegex(ToolError, f"repo: .*{message}"):
+                self.call(fleet, path)
+
+    def test_deny_paths_can_be_changed_or_turned_off(self):
+        fleet = self.tool('deny_paths = ["~/elsewhere"]')
+        self.assertEqual(self.call(fleet, self.home / ".aws"), str(self.home / ".aws"))
+        with self.assertRaisesRegex(ToolError, "home/elsewhere may hold secrets"):
+            self.call(fleet, self.home / "elsewhere")
+        self.assertEqual(self.call(self.tool("deny_paths = []"), self.home), str(self.home))
+
+    def test_within_keeps_a_path_inside_its_folders(self):
+        fleet = self.tool(within=f'within = {str(self.home / "code")!r}')
+        self.assertEqual(self.call(fleet, self.home / "code" / "repo"), str(self.home / "code" / "repo"))
+        with self.assertRaisesRegex(ToolError, "is outside .*/home/code, the only folders this tool takes"):
+            self.call(fleet, self.home / "elsewhere")
+        tools = {t.name: t for t in asyncio.run(server.build(fleet).list_tools())}
+        self.assertIn(f"inside {self.home / 'code'}.", tools["echo"].input_schema["properties"]["repo"]["description"])
+
+
 class TheRepoFleet(unittest.TestCase):
     """The repo's own fleet.toml, with a fake runner: the three tools Mother had, plus run_in_sandbox."""
 

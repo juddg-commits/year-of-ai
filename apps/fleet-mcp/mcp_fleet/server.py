@@ -12,6 +12,7 @@ stdout belongs to the MCP protocol (JSON-RPC over stdio): while serving, nothing
 
 import argparse
 import atexit
+import glob
 import inspect
 import math
 import os
@@ -31,7 +32,7 @@ CONTEXT = registry.RESERVED   # the server's own parameter, never shown to the c
 PY_TYPES = {"string": str, "int": int, "float": float, "bool": bool, "path": str}
 
 
-def check_args(tool: Tool, given: dict) -> dict:
+def check_args(tool: Tool, given: dict, deny: tuple = registry.DEFAULT_DENY_PATHS) -> dict:
     """Every argument's value, checked against the TOML: a number above its max is moved down to it,
     and one below its min, like anything that can't be passed safely, is refused before the agent
     runs. Raises ToolError."""
@@ -42,11 +43,11 @@ def check_args(tool: Tool, given: dict) -> dict:
                 raise ToolError(f"{arg.name} is required")
             values[arg.name] = arg.default
             continue
-        values[arg.name] = check_value(arg, given[arg.name])
+        values[arg.name] = check_value(arg, given[arg.name], deny)
     return values
 
 
-def check_value(arg: Arg, value):
+def check_value(arg: Arg, value, deny: tuple = registry.DEFAULT_DENY_PATHS):
     if arg.type in ("int", "float"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ToolError(f"{arg.name} must be a finite number")
@@ -76,12 +77,43 @@ def check_value(arg: Arg, value):
             raise ToolError(f"{arg.name} must be an absolute path")
         if not path.is_dir():
             raise ToolError(f"{path} is not a directory")
-        return str(path.resolve())
+        path = path.resolve()
+        check_path(arg, path, deny)
+        return str(path)
     if value.startswith("-"):
         # The agent's own parser would read it as an option: "--max-usd=5" as a question could
         # override a capped flag the server set.
         raise ToolError(f"{arg.name} can't start with '-' (the agent would read it as an option)")
     return value
+
+
+def denied(pattern: str) -> list:
+    """(the path, its target) for each path a deny_paths entry names now: ~ expanded, * matched. The
+    path has its folder resolved but not its own name, so a symlink like ~/.zshrc pointing into a repo
+    doesn't make that repo's parent folder "hold" it; the target is checked for what's inside it."""
+    pattern = os.path.expanduser(pattern)
+    paths = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
+    return [(Path(p).absolute().parent.resolve() / Path(p).name, Path(p).resolve()) for p in paths]
+
+
+def check_path(arg: Arg, path: Path, deny: tuple) -> None:
+    """A resolved folder a caller named: refused when it's inside a denied path (or its target, if
+    that's a symlink), or holds one (so $HOME itself, which holds ~/.ssh, is refused), or is outside
+    the argument's `within` folders. Raises ToolError."""
+    for pattern in deny:
+        rule = f"deny_paths entry {pattern!r} in fleet.toml"
+        for written, target in denied(pattern):
+            if path in (written, target):
+                raise ToolError(f"{arg.name}: {path} may hold secrets, so the server refuses it ({rule})")
+            if path.is_relative_to(written) or path.is_relative_to(target):
+                raise ToolError(f"{arg.name}: {path} is inside {written}, which may hold secrets, "
+                                f"so the server refuses it ({rule})")
+            if written.is_relative_to(path):
+                raise ToolError(f"{arg.name}: {path} holds {written}, which may hold secrets; "
+                                f"name the project's own folder ({rule})")
+    if arg.within and not any(path.is_relative_to(root) for root in arg.within):
+        raise ToolError(f"{arg.name}: {path} is outside {' and '.join(map(str, arg.within))}, "
+                        "the only folders this tool takes")
 
 
 def build_argv(tool: Tool, values: dict, program: str) -> list:
@@ -131,7 +163,7 @@ def make_tool(tool: Tool, fleet: Fleet):
 
     async def call(**kwargs) -> str:
         ctx = kwargs.pop(CONTEXT, None)
-        values = check_args(tool, kwargs)
+        values = check_args(tool, kwargs, fleet.deny_paths)
         program = tool.executable()
         if not program:
             raise ToolError(f"{tool.name} isn't installed: {tool.command[0]} isn't in {tool.cwd} "
@@ -154,7 +186,8 @@ def make_tool(tool: Tool, fleet: Fleet):
             if arg.min is not None:
                 note += f" A value below {arg.min:g} is refused."
         if arg.type == "path":
-            note += " An absolute path to an existing folder."
+            note += " An absolute path to an existing folder"
+            note += f" inside {' or '.join(map(str, arg.within))}." if arg.within else "."
         kind = Annotated[PY_TYPES[arg.type], Field(description=note.strip() or None)]
         default = inspect.Parameter.empty if arg.required else arg.default
         params.append(inspect.Parameter(arg.name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=kind))

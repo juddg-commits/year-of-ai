@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TYPES = ("string", "int", "float", "bool", "path")
-FLEET_KEYS = {"max_output_chars", "stop_grace_seconds"}
+FLEET_KEYS = {"max_output_chars", "stop_grace_seconds", "deny_paths"}
 TOOL_KEYS = {"description", "cwd", "command", "timeout_seconds", "args"}
-ARG_KEYS = {"type", "description", "positional", "flag", "default", "min", "max"}
+ARG_KEYS = {"type", "description", "positional", "flag", "default", "min", "max", "within"}
 TOOL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 FLAG = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9_.-]*$")
 MAX_TIMEOUT = 24 * 60 * 60
@@ -25,6 +25,9 @@ RESERVED = "ctx"            # the server's own context parameter
 
 DEFAULT_MAX_OUTPUT_CHARS = 40_000   # Claude Code caps a tool result at ~25k tokens; past this, read the file
 DEFAULT_STOP_GRACE = 5.0            # seconds between the interrupt and the kill when a call is stopped
+# Folders a path argument can't be inside, or hold: every hidden entry in the home folder (~/.ssh, ~/.aws,
+# ~/.config, ~/.docker...), which also rules out the home folder itself and everything above it.
+DEFAULT_DENY_PATHS = ("~/.*",)
 
 
 class ConfigError(ValueError):
@@ -44,6 +47,7 @@ class Arg:
     default: object = _REQUIRED
     min: float | None = None
     max: float | None = None
+    within: tuple = ()      # for a path: the folders it must be inside (none: anywhere deny_paths allows)
 
     @property
     def required(self) -> bool:
@@ -75,6 +79,7 @@ class Fleet:
     tools: dict = field(default_factory=dict)
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS
     stop_grace: float = DEFAULT_STOP_GRACE
+    deny_paths: tuple = DEFAULT_DENY_PATHS   # patterns, expanded at each call: ~ and * work
 
 
 def load(path) -> Fleet:
@@ -112,6 +117,10 @@ def parse(text: str, path: Path) -> Fleet:
     grace = settings.get("stop_grace_seconds", DEFAULT_STOP_GRACE)
     if not is_number(grace) or not 0 <= grace <= 60:
         fail("stop_grace_seconds must be a number from 0 to 60", ("fleet",), "stop_grace_seconds")
+    deny = settings.get("deny_paths", list(DEFAULT_DENY_PATHS))
+    if not isinstance(deny, list) or not all(isinstance(d, str) and d.strip() and "\x00" not in d for d in deny):
+        fail("deny_paths must be a list of paths like \"~/.*\" ([] turns it off)", ("fleet",), "deny_paths")
+    deny = tuple(d if d.startswith("~") or Path(d).is_absolute() else str(path.parent / d) for d in deny)
 
     tools_table = data.get("tools")
     if not isinstance(tools_table, dict) or not tools_table:
@@ -119,7 +128,7 @@ def parse(text: str, path: Path) -> Fleet:
     tools = {}
     for name, block in tools_table.items():
         tools[name] = parse_tool(name, block, path.parent, fail)
-    return Fleet(path=path, tools=tools, max_output_chars=max_chars, stop_grace=float(grace))
+    return Fleet(path=path, tools=tools, max_output_chars=max_chars, stop_grace=float(grace), deny_paths=deny)
 
 
 def parse_tool(name: str, block, base: Path, fail) -> Tool:
@@ -162,7 +171,7 @@ def parse_tool(name: str, block, base: Path, fail) -> Tool:
         fail(f"tools.{name}.args must be a table of [tools.{name}.args.NAME] tables", here, "args")
     args, flags = [], set()
     for arg_name, spec in args_table.items():
-        arg = parse_arg(name, arg_name, spec, fail)
+        arg = parse_arg(name, arg_name, spec, fail, base)
         if arg.flag:
             if arg.flag in flags:
                 fail(f"tools.{name}: two arguments use the flag {arg.flag}", ("tools", name, "args", arg_name), "flag")
@@ -172,7 +181,7 @@ def parse_tool(name: str, block, base: Path, fail) -> Tool:
                 timeout=float(timeout), args=tuple(args))
 
 
-def parse_arg(tool: str, name: str, spec, fail) -> Arg:
+def parse_arg(tool: str, name: str, spec, fail, base: Path = Path(".")) -> Arg:
     here = ("tools", tool, "args", name)
     label = f"tools.{tool}.args.{name}"
     if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_") or not name.isascii():
@@ -225,13 +234,29 @@ def parse_arg(tool: str, name: str, spec, fail) -> Arg:
             fail(f"{label}.default ({default}) is outside min..max", here, "default")
         if kind == "float":
             default = float(default)
+
+    within = spec.get("within", [])
+    if "within" in spec and kind != "path":
+        fail(f"{label}.within: only a path argument has one", here, "within")
+    if isinstance(within, str):
+        within = [within]
+    if not isinstance(within, list) or not all(isinstance(w, str) and w and "\x00" not in w for w in within):
+        fail(f"{label}.within must be a folder, or a list of folders", here, "within")
+    roots = []
+    for text in within:
+        root = Path(text).expanduser()
+        root = (root if root.is_absolute() else base / root).resolve()
+        if not root.is_dir():
+            fail(f"{label}.within: {root} is not a folder", here, "within")
+        roots.append(root)
     return Arg(name=name, type=kind, description=description.strip(), positional=positional, flag=flag,
-               default=default, min=low, max=high)
+               default=default, min=low, max=high, within=tuple(roots))
 
 
 def describe(fleet: Fleet) -> str:
     """What --list prints: each tool, how it runs, its arguments and their caps, and whether it's installed."""
-    out = [f"{fleet.path}: {len(fleet.tools)} tool{'s' if len(fleet.tools) != 1 else ''}"]
+    out = [f"{fleet.path}: {len(fleet.tools)} tool{'s' if len(fleet.tools) != 1 else ''}",
+           f"path arguments can't be inside, or hold: {', '.join(fleet.deny_paths) or 'nothing (deny_paths = [])'}"]
     for tool in fleet.tools.values():
         state = "" if tool.executable() else "   NOT INSTALLED: " + tool.command[0] + " isn't there"
         out.append(f"\n{tool.name}{state}")
@@ -241,7 +266,8 @@ def describe(fleet: Fleet) -> str:
             default = "required" if arg.required else f"default {arg.default!r}"
             cap = f", {arg.min if arg.min is not None else '…'} to {arg.max if arg.max is not None else '…'}" \
                 if arg.min is not None or arg.max is not None else ""
-            out.append(f"  {arg.name}: {arg.type}, {how}, {default}{cap}")
+            inside = f", inside {' or '.join(map(str, arg.within))}" if arg.within else ""
+            out.append(f"  {arg.name}: {arg.type}, {how}, {default}{cap}{inside}")
     return "\n".join(out)
 
 

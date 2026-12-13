@@ -166,3 +166,4 @@ None. Judd answered the six on 2026-10-29; the answers are in section 11.
 
 ## 15. Changed after the outside reviews (2026-12-13)
 - **A number below its `min` is refused, not clamped up** (section 4 said every number is clamped). A caller asking for `max_usd = 0` got the $0.01 floor, a paid run. A value above `max` is still moved down to it.
+- **A `path` has to pass `deny_paths`** (section 4 only asked for an absolute path to an existing folder). It can't be inside, or hold, any entry in `[fleet] deny_paths`, by default every hidden entry in the home folder, and a path argument can name the folders it must be `within`. A review showed `run_in_sandbox` would copy `~/.aws` and print the key.

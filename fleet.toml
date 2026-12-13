@@ -6,6 +6,7 @@
 [fleet]
 max_output_chars = 40000     # Claude Code caps a tool result at ~25k tokens; past this, the result points at the file
 stop_grace_seconds = 5       # a stopped call gets an interrupt, then this long to clean up, then a kill
+deny_paths = ["~/.*"]        # no repo_path inside ~/.ssh, ~/.aws, ~/.config and the like, or holding them ($HOME, /)
 
 [tools.research]
 description = """Research a question on the web and return a brief in which every sentence cites its source.

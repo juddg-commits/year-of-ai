@@ -22,6 +22,12 @@ A number below its min is refused. My first version clamped those up too, so a `
 
 Strings that start with `-` are refused. The agent's own parser reads them as options, and argparse lets the last value of a repeated flag win, so a question like `--sub-questions=40` could override the cap the server just set. In this repo it happened to fail anyway (research.py then had no question and stopped), but that was luck, and another CLI's parser could take it.
 
+## Path arguments
+
+`fix_code` and `run_in_sandbox` copy whatever folder they're given. My first version only checked that the path was absolute and a folder, and a review showed what that allowed: `run_in_sandbox(repo_path="~/.aws", command="cat credentials")` would have printed the AWS key into the result and saved it in the code fixer's `runs/`. With `fix_code`, those files would also have gone to the model.
+
+There are two fixes now, one in each place. The server refuses a path that is inside a `deny_paths` entry or holds one. The default is every hidden entry in the home folder (`~/.*`), so `~/.ssh`, `~/.aws`, `~/.config/gh` and `~/.docker` are refused, and so are the home folder and `/`, which hold them. A repo anywhere else under home still works, which is how I use `fix_code`. I didn't put a `within` in the repo's own TOML for the same reason: the repos I'd point it at aren't all in one folder, and the scratch ones are in the temp folder. Someone else's TOML can set one. The code fixer, which doesn't trust its caller either, now skips `credentials`, `known_hosts`, `hosts.yml`, `.npmrc` and the `.ssh`, `.aws`, `.gnupg`, `.docker`, `.kube`, `.azure` and `.config` folders when it copies, and refuses a repo inside one of those folders.
+
 ## Stopping an agent
 
 A stray agent keeps spending money, so this part has the most tests.
@@ -67,6 +73,7 @@ The line count went up almost five times. Most of it is the TOML checks (294 lin
 - A question that really starts with `-` is refused. Rephrasing gets around it.
 - The server passes each string to the agent as one argument and never runs a shell. An agent that handed that string to a shell itself would undo that, and the server can't check it. `fix.py` and `sandbox.py` both split with `shlex` and run argv lists.
 - There's no injection test for the fleet (README, threat model).
+- The path checks go by names and places. A secret kept in an ordinary file inside a project folder still gets copied, and a folder of secrets outside the home folder's hidden ones is only refused if `deny_paths` or `within` says so.
 - macOS and Linux only. Process groups and the signals are POSIX.
 - `--check` exits 0 when an agent's program isn't installed, because a fresh checkout has no agent venvs. It lists them instead.
 

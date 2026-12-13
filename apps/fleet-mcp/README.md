@@ -43,6 +43,7 @@ One file is the whole configuration, and the server runs nothing that isn't in i
 [fleet]
 max_output_chars = 40000     # past this, the result is cut and points at the saved file
 stop_grace_seconds = 5       # a stopped call gets an interrupt, then this long, then a kill
+deny_paths = ["~/.*"]        # the default: no path argument inside ~/.ssh, ~/.aws and the like, or holding them
 
 [tools.fix_code]
 description = """Fix a small Python repo whose tests fail ... Costs real money: at most max_usd."""
@@ -53,6 +54,7 @@ timeout_seconds = 1200
 [tools.fix_code.args.repo_path]
 type = "path"            # absolute, an existing folder, passed resolved
 positional = true        # positionals go last, in the order written
+# within = "~/code"      # optional: the folder (or a list of folders) it must be inside
 
 [tools.fix_code.args.max_usd]
 type = "float"
@@ -65,6 +67,7 @@ max = 0.50               # the cap: a caller can ask for less, never more
 - A tool is a description (what the model reads, so put the costs there), a working folder, an argv list, a timeout, and its arguments.
 - Argument types are `string`, `int`, `float`, `bool` and `path`. An argument with no `default` is required. A `bool` with a flag passes the flag when it's true.
 - A number above its `max` is moved down to the `max`. One below its `min` is refused before anything runs, so a caller asking for $0 doesn't get a paid run. A non-number, NaN or infinity is refused too.
+- A `path` is refused when it's inside a `deny_paths` entry or holds one. The default, `["~/.*"]`, covers every hidden folder and file in your home folder (`~/.ssh`, `~/.aws`, `~/.config`, `~/.docker`…), so the home folder itself and everything above it are refused too, while a project like `~/code/app` is fine. A symlink into one of those folders is refused as well. Entries take `~` and `*`, relative ones are relative to the TOML, and `deny_paths = []` turns it off. A `path` argument can also have `within`, a folder or a list of folders it must be inside.
 - A string that starts with `-` is refused, because the agent's own parser would read it as an option and could override a capped flag.
 - Anything the server doesn't understand stops it at startup with the file and line: an unknown key, a command written as a string, an argument with no type, a `max` below `min`.
 - `mcp-fleet --check` runs those checks and says which programs aren't installed yet. `mcp-fleet --list` shows every tool, its arguments and caps.
@@ -98,7 +101,7 @@ It can read files on my machine, including its notes and the agents' `.env` file
 
 Right now, Claude Code's permissions are what hold that in check. `research` and `fix_code` aren't on my pre-approved list, so in the default mode I'm asked before every paid call. Since 2026-10-05 every web tool asks first too: search, fetch, and the scraping and browser servers. The one way out that still doesn't ask is the shell. Mother can't run shell commands itself, but agents it hands work to can, and I've left that pre-approved.
 
-Whatever the caller asks for, the server keeps the TOML's limits: 4 sub-questions × 3 searches, $0.50 a fix, 300 seconds a sandbox run, and 15 minutes for a brief or 20 for a fix, after which the agent is stopped, the same as when a call is cancelled. Results get cut at 40,000 characters and point to the saved file, and the path arguments only take an absolute path to an existing folder. Those caps are per call. Nothing in the server limits how many calls a client makes, so I count on the permission prompt for that.
+Whatever the caller asks for, the server keeps the TOML's limits: 4 sub-questions × 3 searches, $0.50 a fix, 300 seconds a sandbox run, and 15 minutes for a brief or 20 for a fix, after which the agent is stopped, the same as when a call is cancelled. Results get cut at 40,000 characters and point to the saved file, and the path arguments only take an absolute path to an existing folder that isn't one of my home folder's hidden folders (where the keys and tokens live) and doesn't hold one. Those caps are per call. Nothing in the server limits how many calls a client makes, so I count on the permission prompt for that.
 
 There's no injection test for the fleet, so its catch rate is not measured. Text the agents return can carry instructions from the pages they read, and the server passes it through unchanged apart from that cut.
 

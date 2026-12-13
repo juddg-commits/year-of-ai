@@ -156,6 +156,27 @@ class Load(unittest.TestCase):
         fleet = registry.load(self.write(GOOD.replace("max_output_chars = 30000", "stop_grace_seconds = 0")))
         self.assertEqual(fleet.stop_grace, 0.0)
 
+    def test_deny_paths_defaults_to_the_home_folders_hidden_entries(self):
+        self.assertEqual(registry.load(self.write(GOOD)).deny_paths, ("~/.*",))
+        fleet = registry.load(self.write(GOOD.replace("max_output_chars = 30000", 'deny_paths = ["/srv/keys", "private", "~/x"]')))
+        self.assertEqual(fleet.deny_paths, ("/srv/keys", str(self.dir / "private"), "~/x"))   # relative to the file
+        self.assertEqual(registry.load(self.write(GOOD.replace("max_output_chars = 30000", "deny_paths = []"))).deny_paths, ())
+        for bad in ['"~/.*"', '[1]', '[""]']:
+            with self.subTest(deny_paths=bad):
+                self.refused(GOOD.replace("max_output_chars = 30000", f"deny_paths = {bad}"), "deny_paths must be a list", 3)
+
+    def test_within_is_a_paths_folders(self):
+        (self.dir / "repos").mkdir()
+        repo = '\n[tools.research.args.repo]\ntype = "path"\nflag = "--repo"\n'
+        fleet = registry.load(self.write(GOOD + repo + 'within = "repos"\n'))
+        self.assertEqual(fleet.tools["research"].args[-1].within, (self.dir / "repos",))
+        fleet = registry.load(self.write(GOOD + repo + f'within = ["repos", {str(self.dir)!r}]\n'))
+        self.assertEqual(fleet.tools["research"].args[-1].within, (self.dir / "repos", self.dir))
+        self.assertIn(f"inside {self.dir / 'repos'} or {self.dir}", registry.describe(fleet))
+        self.refused(GOOD + repo + 'within = "missing"\n', "within: ", 39)
+        self.refused(GOOD + repo + 'within = 3\n', "within must be a folder", 39)
+        self.refused(GOOD.replace('positional = true', 'positional = true\nwithin = "repos"'), "only a path argument", 15)
+
 
 class TheRepoFile(unittest.TestCase):
     def test_the_repos_fleet_toml_loads(self):
