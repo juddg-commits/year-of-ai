@@ -14,11 +14,11 @@ Each agent is its own app with its own venv, so the server can't import them. It
 
 The description comes from the file too. That's where the costs go, in the author's own words, because the description is all the model reads before it decides to spend money.
 
-## Arguments: clamp the numbers, refuse the rest
+## Arguments: clamp the top, refuse the rest
 
-A number outside its range is moved to the nearest end, as the research tool always did with its 4 × 3 cap. A caller asking for 10 sub-questions gets 4. Refusing would just make the model retry with a smaller number, and clamping gives the same answer without the round trip.
+A number above its max is moved down to it, as the research tool always did with its 4 × 3 cap. A caller asking for 10 sub-questions gets 4. Refusing would just make the model retry with a smaller number, and clamping gives the same answer without the round trip.
 
-One thing changed: `fix_code` used to refuse a `max_usd` of 0 or less. The TOML clamps every number the same way, so those now become the $0.01 floor. NaN, infinity and non-numbers are still refused.
+A number below its min is refused. My first version clamped those up too, so a `max_usd` of 0 became the $0.01 floor, and a review pointed out that a caller asking for $0 got a paid run. Now 0, a negative amount or a fraction of a cent comes back as a tool error before any process starts, which is what `fix_code` did before the TOML. NaN, infinity and non-numbers are refused as well.
 
 Strings that start with `-` are refused. The agent's own parser reads them as options, and argparse lets the last value of a repeated flag win, so a question like `--sub-questions=40` could override the cap the server just set. In this repo it happened to fail anyway (research.py then had no question and stopped), but that was luck, and another CLI's parser could take it.
 
@@ -37,7 +37,7 @@ Measured with `measure.py` on my Mac (arm64, Darwin 25.5.0, Python 3.11.16, mcp 
 | Measure | Target (SPEC.md) | Measured |
 |---|---|---|
 | Lines of Python to add an agent | 0 | 0: all four tools are TOML blocks |
-| Caps a caller can exceed | 0 | 0 in the offline tests (each type's clamp, the `-` refusal) |
+| Caps a caller can exceed | 0 | 0 in the offline tests (the clamp at each max, the refusal below each min, the `-` refusal) |
 | Agents left running after a cancel, a timeout or the server exiting | 0 | 0 in the offline tests, checked by pid, including the agent's own child |
 | Fresh install in CI | passes on every push | Not run on GitHub yet. The same steps passed on my Mac (built with uv instead of `build`, without `twine check`) |
 | Startup to a tool list over stdio | no target | 364 ms and 306 ms (median of 10 starts) |

@@ -32,8 +32,9 @@ PY_TYPES = {"string": str, "int": int, "float": float, "bool": bool, "path": str
 
 
 def check_args(tool: Tool, given: dict) -> dict:
-    """Every argument's value, checked against the TOML: numbers clamped into min..max, and anything
-    that can't be passed safely refused before the agent runs. Raises ToolError."""
+    """Every argument's value, checked against the TOML: a number above its max is moved down to it,
+    and one below its min, like anything that can't be passed safely, is refused before the agent
+    runs. Raises ToolError."""
     values = {}
     for arg in tool.args:
         if arg.name not in given or given[arg.name] is None:
@@ -55,8 +56,9 @@ def check_value(arg: Arg, value):
             value = int(value)
         else:
             value = float(value)
-        if arg.min is not None:
-            value = max(value, arg.min)
+        if arg.min is not None and value < arg.min:
+            # Refused, not raised to the floor: a caller asking for $0 must not get a paid run.
+            raise ToolError(f"{arg.name} is {value:g}, below its minimum of {arg.min:g}; nothing ran")
         if arg.max is not None:
             value = min(value, arg.max)   # the cap: a caller can ask for less, never more
         return int(value) if arg.type == "int" else float(value)
@@ -146,8 +148,11 @@ def make_tool(tool: Tool, fleet: Fleet):
     for arg in tool.args:
         note = arg.description
         if arg.min is not None or arg.max is not None:
-            note += f" From {arg.min if arg.min is not None else 'any'} to {arg.max if arg.max is not None else 'any'}; " \
-                    "a value outside is moved to the nearest end."
+            note += f" From {arg.min if arg.min is not None else 'any'} to {arg.max if arg.max is not None else 'any'}."
+            if arg.max is not None:
+                note += f" A value above {arg.max:g} is moved down to {arg.max:g}."
+            if arg.min is not None:
+                note += f" A value below {arg.min:g} is refused."
         if arg.type == "path":
             note += " An absolute path to an existing folder."
         kind = Annotated[PY_TYPES[arg.type], Field(description=note.strip() or None)]

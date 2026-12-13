@@ -296,10 +296,13 @@ class FromTheToml(unittest.TestCase):
         self.assertEqual(self.echoed(count=3, ratio=0.25, loud=True, text="two words"),
                          ["--count", "3", "--ratio", "0.25", "--loud", "two words", str(self.dir)])
 
-    def test_each_number_is_clamped_into_its_range(self):
-        for asked, sent in [(99, "3"), (0, "1"), (-5, "1"), (2, "2"), (2.0, "2")]:
+    def test_a_number_above_its_max_is_moved_down_and_one_below_its_min_is_refused(self):
+        for asked, sent in [(99, "3"), (1, "1"), (2, "2"), (2.0, "2")]:
             with self.subTest(count=asked):
                 self.assertEqual(self.echoed(count=asked)[1], sent)
+        for asked in [0, -5]:
+            with self.subTest(count=asked), self.assertRaisesRegex(ToolError, f"count is {asked}, below its minimum of 1"):
+                self.echoed(count=asked)
         for asked, sent in [(5, "1.0"), (-3, "-3.0"), (0.001, "0.001")]:   # ratio has a max and no min
             with self.subTest(ratio=asked):
                 self.assertEqual(self.echoed(ratio=asked)[3], sent)
@@ -330,7 +333,8 @@ class FromTheToml(unittest.TestCase):
         self.assertEqual(sorted(schema["required"]), ["folder", "text"])
         self.assertEqual(schema["properties"]["count"]["default"], 2)
         self.assertEqual(schema["properties"]["count"]["type"], "integer")
-        self.assertIn("From 1 to 3", schema["properties"]["count"]["description"])
+        self.assertIn("From 1 to 3. A value above 3 is moved down to 3. A value below 1 is refused.",
+                      schema["properties"]["count"]["description"])
         self.assertNotIn("maximum", schema["properties"]["count"])   # a cap is clamped, never refused
         self.assertEqual(tools["echo"].description, "Echo its argv back as the output.")
         self.assertEqual(tools["missing"].input_schema["properties"], {})
@@ -361,8 +365,10 @@ class TheRepoFleet(unittest.TestCase):
 
     def call(self, name, **args):
         seen = {}
+        self.started = []
 
         async def fake_run(argv, cwd, timeout, **kw):
+            self.started.append(argv)
             seen.update(argv=argv, cwd=cwd, timeout=timeout, **kw)
             return {**OK, "agent": name, "artifacts": {"trace": "/runs/f.json", "patch": "/runs/f.patch"}}
 
@@ -399,10 +405,14 @@ class TheRepoFleet(unittest.TestCase):
 
     def test_fix_code_enforces_the_dollar_ceiling(self):
         with tempfile.TemporaryDirectory() as d:
-            # 0 and below are moved to the $0.01 floor (the server used to refuse them; the TOML clamps every number)
-            for asked, sent in [(5, "0.5"), (0.5, "0.5"), (0.2, "0.2"), (0.001, "0.01"), (0, "0.01"), (-1, "0.01")]:
+            for asked, sent in [(5, "0.5"), (0.5, "0.5"), (0.2, "0.2"), (0.01, "0.01")]:
                 seen, _ = self.call("fix_code", repo_path=d, max_usd=asked)
                 self.assertEqual(seen["argv"][seen["argv"].index("--max-usd") + 1], sent, f"asked for {asked}")
+            # A caller asking for $0 (or less, or a fraction of a cent) gets no paid run: refused, nothing started
+            for asked in [0, -1, 0.001, 0.0099]:
+                with self.subTest(max_usd=asked), self.assertRaisesRegex(ToolError, "below its minimum of 0.01; nothing ran"):
+                    seen, _ = self.call("fix_code", repo_path=d, max_usd=asked)
+                self.assertEqual(self.started, [], f"an agent started for max_usd={asked}")
             seen, text = self.call("fix_code", repo_path=d)
         self.assertEqual(seen["timeout"], 1200)
         self.assertEqual(seen["argv"], ["PROGRAM", "fix.py", "--json", "--test", "python -m pytest -q", "--max-usd", "0.5",

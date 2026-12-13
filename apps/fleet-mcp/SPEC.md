@@ -163,3 +163,6 @@ None. Judd answered the six on 2026-10-29; the answers are in section 11.
 ## 14. Found while writing this spec
 - The fleet-mcp and research-agent venvs date from before the repo was renamed on 2026-10-01: their `pip` wrappers exec the old folder (`~/agentic business/...`) and fail, while `python` (3.11.16) still works. Rebuild both before the build starts. CI makes fresh venvs, so it isn't affected.
 - The CI row for fleet-mcp runs Python 3.10. The tomllib choice moves it to 3.11.
+
+## 15. Changed after the outside reviews (2026-12-13)
+- **A number below its `min` is refused, not clamped up** (section 4 said every number is clamped). A caller asking for `max_usd = 0` got the $0.01 floor, a paid run. A value above `max` is still moved down to it.

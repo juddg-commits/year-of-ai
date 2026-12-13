@@ -2,8 +2,8 @@
 
 Nothing that isn't in the file can run. A tool is a CLI that follows the fleet's result contract
 (progress on stderr, one JSON object on stdout), given as an argv list: no shell ever runs it.
-Each argument has a type, and a number's min and max are its caps: a caller can ask for less,
-never more. Anything the server doesn't understand stops startup with the line that's wrong."""
+Each argument has a type. A number's max is its cap (a caller can ask for less, never more) and
+a value below its min is refused. Anything the server doesn't understand stops startup with the line that's wrong."""
 
 import keyword
 import math

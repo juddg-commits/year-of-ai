@@ -64,7 +64,7 @@ max = 0.50               # the cap: a caller can ask for less, never more
 
 - A tool is a description (what the model reads, so put the costs there), a working folder, an argv list, a timeout, and its arguments.
 - Argument types are `string`, `int`, `float`, `bool` and `path`. An argument with no `default` is required. A `bool` with a flag passes the flag when it's true.
-- A number outside `min`..`max` is moved to the nearest end. A non-number, NaN or infinity is refused.
+- A number above its `max` is moved down to the `max`. One below its `min` is refused before anything runs, so a caller asking for $0 doesn't get a paid run. A non-number, NaN or infinity is refused too.
 - A string that starts with `-` is refused, because the agent's own parser would read it as an option and could override a capped flag.
 - Anything the server doesn't understand stops it at startup with the file and line: an unknown key, a command written as a string, an argument with no type, a `max` below `min`.
 - `mcp-fleet --check` runs those checks and says which programs aren't installed yet. `mcp-fleet --list` shows every tool, its arguments and caps.

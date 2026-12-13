@@ -1,7 +1,7 @@
 # fleet.toml: every tool the fleet MCP server offers. Nothing not listed here can run.
 # Each tool is a CLI that follows the result contract (apps/fleet-mcp/README.md): progress on stderr,
-# one JSON object on stdout. Paths are relative to this file. min and max are caps: a caller can ask
-# for less, never more. Check it with: apps/fleet-mcp/.venv/bin/mcp-fleet --config fleet.toml --check
+# one JSON object on stdout. Paths are relative to this file. max is a cap: a caller can ask for less,
+# never more (a value above it is moved down). A value below min is refused. Check it with: apps/fleet-mcp/.venv/bin/mcp-fleet --config fleet.toml --check
 
 [fleet]
 max_output_chars = 40000     # Claude Code caps a tool result at ~25k tokens; past this, the result points at the file
