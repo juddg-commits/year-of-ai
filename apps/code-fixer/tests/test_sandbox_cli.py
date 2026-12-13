@@ -149,6 +149,17 @@ class SandboxCli(unittest.TestCase):
         self.assertIn("Can't copy the repo", result["error"])
         self.assertFalse([c for c in self.calls() if c["args"][0] == "run"])
 
+    def test_a_folder_of_keys_is_refused_and_nothing_runs(self):
+        # run_in_sandbox(repo_path="~/.aws", command="cat credentials") would have returned the key
+        aws = self.root / ".aws"
+        aws.mkdir()
+        (aws / "credentials").write_text("aws_secret_access_key = not-a-real-key\n")
+        code, result = self.run_cli(str(aws), "--command", "cat credentials")
+        self.assertEqual((code, result["status"]), (1, "error"))
+        self.assertIn("may hold secrets", result["error"])
+        self.assertFalse([c for c in self.calls() if c["args"][0] == "run"])
+        self.assertNotIn("not-a-real-key", json.dumps(result))
+
 
 if __name__ == "__main__":
     unittest.main()

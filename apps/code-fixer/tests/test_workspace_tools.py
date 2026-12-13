@@ -34,6 +34,36 @@ class Copying(unittest.TestCase):
             self.assertEqual(skipped["linkdir/"], "symlink")
             self.assertFalse((dst / ".env").exists())
 
+    def test_skips_the_files_and_folders_that_hold_keys_and_tokens(self):
+        # What a home folder holds: AWS and gh credentials, ssh keys, docker's registry auth, npm tokens
+        secrets = ["credentials", "credentials.json", "app/.git-credentials", "gcloud_credentials.json", "hosts.yml",
+                   "known_hosts", "known_hosts.old", "authorized_keys", "id_ecdsa", ".npmrc", ".pgpass",
+                   ".ssh/config", ".aws/config", ".docker/config.json", ".gnupg/pubring.kbx", ".kube/config",
+                   ".config/gh/hosts.yml", "sub/.aws/credentials"]
+        ordinary = ["config.json", "config", "credentials.py", "test_credentials.py", "settings/hosts.yaml"]
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            make_repo(src)
+            for rel in secrets + ordinary:
+                (src / rel).parent.mkdir(parents=True, exist_ok=True)
+                (src / rel).write_text("x")
+            copied = workspace.copy_repo(src, dst)
+            self.assertEqual(copied.files, sorted(["calc.py", "test_calc.py"] + ordinary))
+            skipped = dict(copied.skipped)
+            for rel in ["credentials", "hosts.yml", "known_hosts", ".npmrc", "app/.git-credentials", ".ssh/", ".aws/",
+                        ".docker/", ".gnupg/", ".kube/", ".config/", "sub/.aws/"]:
+                self.assertEqual(skipped.get(rel), "may hold secrets", rel)
+            self.assertFalse((dst / ".aws").exists() or (dst / "credentials").exists())
+
+    def test_a_repo_inside_a_secrets_folder_is_refused_before_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder in [Path(tmp) / ".aws", Path(tmp) / ".config" / "gh"]:
+                folder.mkdir(parents=True)
+                (folder / "notes.py").write_text("x")
+                with self.subTest(folder=folder), self.assertRaisesRegex(ValueError, "may hold secrets"):
+                    workspace.copy_repo(folder, Path(tmp) / "dst")
+                self.assertFalse((Path(tmp) / "dst").exists())
+
     def test_protected_files_are_tests_and_test_config(self):
         for rel in ["test_calc.py", "calc_test.py", "tests/helpers.py", "tests/data/case.json", "pkg/test/x.py",
                     "conftest.py", "pkg/conftest.py", "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "tests.py"]:

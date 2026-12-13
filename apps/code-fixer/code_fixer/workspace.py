@@ -16,8 +16,14 @@ from . import config
 
 SKIP_DIRS = {".git", ".hg", ".svn", ".tox", ".nox", "__pycache__", ".pytest_cache", ".mypy_cache",
              ".ruff_cache", "node_modules", ".idea", ".vscode", ".eggs"}
-# Never copied, so the model never reads them and they never reach the API
-SECRET_FILES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", ".netrc", ".pypirc", "id_rsa*", "id_ed25519*"]
+# Never copied, so the model never reads them and they never reach the API (or a sandbox run's output).
+# Names only: a bare config.json or config is too common in real repos to skip, and tests that read one
+# would fail in the sandbox. Docker's and AWS's are caught by their folders below.
+SECRET_FILES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", ".netrc", ".pypirc", ".npmrc", ".pgpass",
+                "id_rsa*", "id_ed25519*", "id_ecdsa*", "id_dsa*", "known_hosts*", "authorized_keys",
+                "credentials", "credentials.json", ".git-credentials", "*_credentials.json", "hosts.yml"]
+# Folders of keys and tokens (the ones in a home folder): skipped inside a repo, and a repo inside one is refused
+SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".docker", ".kube", ".azure", ".config"}
 
 # Tests and pytest's config: the model can read them but never edit them
 TEST_DIRS = {"tests", "test", "testing"}
@@ -46,6 +52,9 @@ class Copied:
 
 def copy_repo(src: Path, dst: Path) -> Copied:
     src = Path(src).resolve()
+    inside = next((part for part in src.parts if part in SECRET_DIRS), None)
+    if inside:   # raised before anything is copied, so before any API call or sandbox run
+        raise ValueError(f"{src} is in a {inside} folder, which may hold secrets; point it at a project folder")
     out = Copied()
     for dirpath, dirnames, filenames in os.walk(src):   # os.walk doesn't follow symlinked directories
         here = Path(dirpath)
@@ -55,6 +64,8 @@ def copy_repo(src: Path, dst: Path) -> Copied:
             full = here / d
             if full.is_symlink():
                 out.skipped.append([(rel_dir / d).as_posix() + "/", "symlink"])
+            elif d in SECRET_DIRS:
+                out.skipped.append([(rel_dir / d).as_posix() + "/", "may hold secrets"])
             elif not (d in SKIP_DIRS or d.endswith(".egg-info") or (full / "pyvenv.cfg").exists()):
                 keep.append(d)                     # (tool clutter and virtualenvs are skipped silently)
         dirnames[:] = keep
