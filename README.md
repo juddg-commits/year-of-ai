@@ -23,7 +23,7 @@ I also built a lead router on Palantir Foundry in October 2026. Its case study i
 | **Code fixer** | Takes a small Python repo whose tests fail and hands back a patch, checked by a fresh test run in a locked-down container | **9 of 10** held-out bugs fixed, at $0.078 a fix. The set ran once, after all tuning, and it's only 10 cases. (Runs [`eval-20261002-131217`](apps/code-fixer/sample-runs/eval-20261002-131217/) and [`-155904`](apps/code-fixer/sample-runs/eval-20261002-155904/), re-graded with hidden tests in [`regrade-20261005-104714`](apps/code-fixer/sample-runs/regrade-20261005-104714/)) | Ship #3, 2026-10-02 | [README](apps/code-fixer/README.md) · [design](apps/code-fixer/DESIGN.md) · [write-up](apps/code-fixer/WRITEUP.md) · [post](https://www.linkedin.com/feed/update/urn:li:activity:7512931554109685760/) |
 | **Research agent** | Splits a question into parts, researches them with parallel web-search workers, checks each claim against its quote, and writes a brief where every sentence cites a source | **"Partial" verdicts fell from 66% to 54%** of the same 116 claims once it recovered cut-off quotes ([`revalidate-20261004-140048`](apps/research-agent/sample-runs/revalidate-20261004-140048/)). A full brief costs $1.25 (`20260928-092603`). I haven't checked the validator against human labels yet. | Ship #2, 2026-09-28 | [README](apps/research-agent/README.md) · [design](apps/research-agent/DESIGN.md) · [write-up](apps/research-agent/WRITEUP.md) · [example brief](apps/research-agent/examples/ai-scribes.md) |
 | **Coach** | A phone-first AI personal trainer that logs workouts, meals and weigh-ins through tools and writes each day's session from your logged loads | **13 of 13 checks** in 3 of the last 5 simulated ten-day runs, with 12 and 9 in the other two. Those runs cost $1.23 to $1.35 each, except run 14 at $0.81, which lost most of day 1. The first version scored 7 of 13 for $2.07. (`sim-20260928-155554`, `-190640` to `-193316`) All of it comes from one scripted user. | Ship #1, 2026-09-28. It's single-user, so there's no public demo, and I haven't evaluated real use yet | [README](apps/health-coach/README.md) · [design](apps/health-coach/DESIGN.md) · [write-up](apps/health-coach/WRITEUP.md) |
-| **Fleet MCP server** | Hands the research agent and the code fixer to an orchestrator as MCP tools, with spending caps the server enforces | Nothing of its own yet. The costs it reports come from the agents' saved runs | Runs locally, not on the MCP registry | [README](apps/fleet-mcp/README.md) |
+| **Fleet MCP server** | Turns any command-line agent that follows the fleet's result contract into an MCP tool, from one TOML file, with caps the server enforces. It hands my orchestrator the research agent, the code fixer and the code fixer's sandbox | Nothing from real use yet. With a fake agent, a call through the server takes about 2 ms longer than running the same CLI directly ([`measure-20261213-150058`](apps/fleet-mcp/sample-runs/measure-20261213-150058.json)) | Packaged as `mcp-fleet`, not on PyPI yet | [README](apps/fleet-mcp/README.md) · [design](apps/fleet-mcp/DESIGN.md) |
 
 Most run folders stay on my machine. The ones behind the code fixer's held-out score and the research agent's replay are in each app's `sample-runs/`, so you can check those numbers yourself. The first paragraph of each project's README says where its number falls short.
 
@@ -34,13 +34,13 @@ Coach took about seven weeks to build, but it's older than this repo: I committe
 ```mermaid
 flowchart LR
     mother["Mother<br/>orchestrator, a Claude Code subagent"]
-    server["Fleet MCP server<br/>apps/fleet-mcp"]
+    server["Fleet MCP server<br/>apps/fleet-mcp, tools from fleet.toml"]
     research["Research agent<br/>apps/research-agent"]
     fixer["Code fixer<br/>apps/code-fixer"]
     sandbox["Sandbox container<br/>no network"]
     mother -- "MCP over stdio" --> server
     server -- "research, recent_research" --> research
-    server -- "fix_code, at most $0.50" --> fixer
+    server -- "fix_code, at most $0.50; run_in_sandbox, free" --> fixer
     fixer -- "every test run" --> sandbox
 ```
 

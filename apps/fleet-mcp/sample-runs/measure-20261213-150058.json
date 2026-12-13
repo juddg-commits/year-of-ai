@@ -1,0 +1,48 @@
+{
+  "measured_at": "2026-12-13 15:00:58",
+  "machine": {
+    "system": "Darwin",
+    "release": "25.5.0",
+    "machine": "arm64",
+    "python": "3.11.16",
+    "mcp": "2.3.0",
+    "mcp_fleet": "0.1.0"
+  },
+  "startup_to_tool_list": {
+    "n": 10,
+    "median_ms": 305.6,
+    "min_ms": 285.0,
+    "max_ms": 438.9
+  },
+  "call_run_directly": {
+    "n": 20,
+    "median_ms": 20.4,
+    "min_ms": 16.9,
+    "max_ms": 66.0
+  },
+  "call_through_the_server": {
+    "n": 20,
+    "median_ms": 22.7,
+    "min_ms": 19.5,
+    "max_ms": 38.6
+  },
+  "overhead_median_ms": 2.4,
+  "cancel_to_agent_gone": {
+    "n": 10,
+    "median_ms": 16.7,
+    "min_ms": 12.6,
+    "max_ms": 28.5
+  },
+  "lines_of_python": {
+    "before (server.py)": 157,
+    "after": {
+      "__init__.py": 3,
+      "__main__.py": 7,
+      "registry.py": 294,
+      "runner.py": 212,
+      "server.py": 219
+    },
+    "after_total": 735
+  },
+  "offline_tests": 50
+}
