@@ -48,7 +48,7 @@ repo + test command
 - Both runs used the code at commit b5f812f. The stall fix came after them, and it changes only each API call's timeout, not what the agent does.
 - I've since hand-checked all six real-bug patches against upstream's fix (the hand-check section below). Five behave like it on every trial, and lark-1641 doesn't.
 
-**Dev**, for comparison: 18 of 19 in every setup that had the test loop (below). The miss is always the same case, pyflakes-872.
+**Dev**, for comparison: 18 of 19 in every Opus 5.5 setup that had the test loop (below), and the miss is always the same case, pyflakes-872. Sonnet 5.5 with the loop scored 17 of 19.
 
 ## What each design choice bought
 
@@ -180,7 +180,7 @@ The model did look ("I looked for the same mistake elsewhere and found none"), b
 - **The hidden tests for 10 real cases came after the runs they grade.** I wrote them from each upstream fix before reading any patch, but I also choose what they check, and an oracle only covers what it's asked. The tinydb test was written knowing what the hand-check found in Sonnet's patch. My hand-checks only cover the inputs their probes try.
 - **Training data.** The planted bugs sit in popular libraries the model has likely seen. The real fixes were merged after its training data, but boltons-445's issue has been public since 2020.
 - **One run per setup.** A one-case difference is within what a rerun can change: on more-itertools-1285 Opus's first fix was right in 1 of 4 attempts, and the same setup cost $1.03 in one run and $1.18 (with one extra prompt line) in another.
-- **The dev set barely separates setups.** Every setup with the loop scored 18 of 19 by the eval.
+- **The dev set barely separates setups.** Every Opus 5.5 setup with the loop scored 18 of 19 by the eval, and Sonnet 5.5 is one case behind.
 - **Python and pytest only**, and only what the sandbox image holds (Python 3.12 and pytest): a repo whose tests need other packages can't run. At most 3,000 files and 30 MB. A fix can't add a file or change a test, even when the test is what's wrong.
 
 ## What I'd do next
