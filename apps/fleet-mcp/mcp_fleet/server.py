@@ -173,7 +173,8 @@ def build(fleet: Fleet) -> MCPServer:
 
 
 def exit_on_signal(signum, frame):
-    """SIGTERM or SIGHUP: stop every agent still running, then exit. A signal handler can't wait
+    """SIGTERM, SIGHUP or SIGINT: stop every agent still running, then exit. (Left to the SDK, SIGINT
+    stopped the agents but the server waited on its stdin reader until the client closed the pipe.) A signal handler can't wait
     on the event loop, so this is synchronous, with a short grace for the agents' own cleanup."""
     runner.stop_all(grace=1.0)
     os._exit(128 + signum)
@@ -202,15 +203,13 @@ def main(argv: list | None = None) -> int:
         return 0
 
     server = build(fleet)
-    for sig in (signal.SIGTERM, signal.SIGHUP):
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, exit_on_signal)
     atexit.register(runner.stop_all)
     for tool in registry.missing(fleet):
         print(f"mcp-fleet: {tool.name} isn't installed yet ({tool.command[0]} in {tool.cwd})", file=sys.stderr)
     try:
-        server.run()
-    except KeyboardInterrupt:
-        pass
+        server.run()     # returns when the client closes stdin; any call still running is cancelled and its agent stopped
     finally:
         runner.stop_all()
     return 0

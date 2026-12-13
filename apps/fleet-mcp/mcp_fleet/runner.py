@@ -98,8 +98,12 @@ async def run(argv: list, cwd, timeout: float, *, name: str, progress=None, grac
 
     try:
         try:
-            await asyncio.wait_for(asyncio.gather(read_stdout(), read_stderr(), proc.wait()), timeout)
-        except asyncio.TimeoutError:
+            with anyio.fail_after(timeout):
+                async with anyio.create_task_group() as readers:
+                    readers.start_soon(read_stdout)
+                    readers.start_soon(read_stderr)
+                    await proc.wait()
+        except TimeoutError:
             raise RunError(f"{name} ran past {timeout:g}s and was stopped. What it spent is unknown here; "
                            "its trace, if it saved one, is in its runs folder.") from None
     finally:
