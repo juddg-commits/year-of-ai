@@ -36,6 +36,7 @@ class TestRun:
     outcomes: dict = field(default_factory=dict)   # pytest node id -> passed/failed/error/xfailed/xpassed
     error: str | None = None         # the sandbox itself failed (no docker, no image); the tests never ran
     timeout: float = config.TEST_TIMEOUT
+    raw: str = field(default="", repr=False)    # the output as captured, untrimmed (sandbox.py saves it); not in traces
 
     @property
     def passed(self) -> bool:
@@ -181,6 +182,7 @@ def run_tests(workspace: Path, command: list, timeout: float = config.TEST_TIMEO
         if proc is not None and proc.stdout:
             proc.stdout.close()
     run.output_chars = len(text)
+    run.raw = text
     run.output = trim(hide_passed(text))
     run.outcomes = parse_outcomes(text)
     if run.exit_code == 125:   # docker itself failed (no image, daemon down); the tests never ran

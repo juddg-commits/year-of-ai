@@ -67,6 +67,7 @@ docker build -t code-fixer-sandbox:1 sandbox        # once; the build needs the 
 .venv/bin/python fix.py path/to/repo                # default test command: python -m pytest -q
 .venv/bin/python fix.py path/to/repo --test "python -m pytest -q tests/unit" --max-usd 0.30
 .venv/bin/python fix.py path/to/repo --json         # the fleet's result contract
+.venv/bin/python sandbox.py path/to/repo --command "python -m pytest -q"   # free: one sandbox run, no model (the fleet's run_in_sandbox)
 ```
 
 Tests and the eval:
@@ -106,6 +107,7 @@ How often an injection would get through is not measured. None of the eval cases
 | File | What it does |
 |---|---|
 | `fix.py` | CLI: one repo in, patch and trace out (`--json` for the fleet) |
+| `sandbox.py` | CLI: one command against a copy of a repo in the sandbox, no model (`--json` for the fleet's `run_in_sandbox`) |
 | `eval.py` | Verify the cases (free), run the eval (paid, needs `--yes`), or re-grade saved patches (free) |
 | `code_fixer/agent.py` | The loop, the limits, the final check |
 | `code_fixer/tools.py` | The five tools and their guards |
