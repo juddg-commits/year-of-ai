@@ -2,8 +2,10 @@
 Run: .venv/bin/python -m unittest discover tests"""
 
 import importlib.util
+import os
 import socket
 import unittest
+from unittest import mock
 
 from tests import conftest   # unittest doesn't load conftest.py by itself; this import turns the guard on
 
@@ -26,3 +28,13 @@ class NetworkGuardTest(unittest.TestCase):
             server.listen(1)
             with socket.create_connection(server.getsockname(), timeout=1):
                 pass
+
+    def test_a_proxy_on_this_machine_is_no_way_out(self):
+        self.assertFalse([k for k in os.environ if k.lower() in ("http_proxy", "https_proxy", "all_proxy")])
+        with socket.socket() as proxy:
+            proxy.bind(("127.0.0.1", 0))
+            proxy.listen(1)
+            port = proxy.getsockname()[1]
+            with mock.patch.object(conftest, "PROXIES", {("loopback", port)}):
+                with self.assertRaises(conftest.LiveNetworkCall):
+                    socket.create_connection(("localhost", port), timeout=1)
