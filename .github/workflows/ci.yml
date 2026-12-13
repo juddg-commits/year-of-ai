@@ -30,6 +30,7 @@ jobs:
           - app: fleet-mcp
             python: "3.11"
             setup: python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt
+            deps: apps/fleet-mcp/pyproject.toml   # its requirements.txt is just "-e ."; the dependencies live here
           - app: research-agent
             python: "3.10"
             setup: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -48,7 +49,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-          cache-dependency-path: apps/${{ matrix.app }}/requirements.txt
+          cache-dependency-path: ${{ matrix.deps || format('apps/{0}/requirements.txt', matrix.app) }}
       - name: Set up as the README says
         run: ${{ matrix.setup }}
       - name: Offline tests (fakes only, free)
