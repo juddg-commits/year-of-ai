@@ -8,7 +8,8 @@ MAX_TOKENS = 32_000         # per response, thinking included; lowered when the 
 MIN_TOKENS = 3_000          # a call the budget can't give this much output isn't worth making
 
 # Ceilings for one fix. The dollar ceiling is checked before every call (llm.affordable_max_tokens).
-MAX_USD = 0.50
+MAX_USD = 0.50              # the default; the fleet server's TOML also caps model callers here
+MAX_USD_CLI = 5.00          # the most fix.py --max-usd takes, for a person running it by hand
 MAX_TOOL_CALLS = 40
 MAX_TEST_RUNS = 8           # the model's runs; the final check is the checker's and doesn't count
 MAX_TURNS = 30

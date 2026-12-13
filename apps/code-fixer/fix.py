@@ -53,8 +53,8 @@ def main() -> int:
         return fail("Docker isn't available: install and open OrbStack (see README).")
     if not sandbox.image_id():
         return fail(f"The sandbox image isn't built: docker build -t {config.IMAGE} sandbox")
-    if args.max_usd <= 0 or args.max_usd > 5:
-        return fail("--max-usd must be above 0 and at most 5")
+    if not 0 < args.max_usd <= config.MAX_USD_CLI:   # (NaN fails this too)
+        return fail(f"--max-usd must be above 0 and at most {config.MAX_USD_CLI:g}")
     try:
         command = shlex.split(args.test)
     except ValueError as e:

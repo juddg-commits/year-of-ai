@@ -70,6 +70,8 @@ docker build -t code-fixer-sandbox:1 sandbox        # once; the build needs the 
 .venv/bin/python sandbox.py path/to/repo --command "python -m pytest -q"   # free: one sandbox run, no model (the fleet's run_in_sandbox)
 ```
 
+`--max-usd` defaults to $0.50 and takes up to $5 when you run the fixer yourself. Through the fleet server, a model caller gets $0.50 at most, because that's the cap in `fleet.toml`.
+
 Tests and the eval:
 
 ```bash
