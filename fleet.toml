@@ -65,7 +65,8 @@ Costs real money: about $0.06 a fix on the dev eval, at most max_usd ($0.50 is t
 Fails without spending if the tests already pass or the command collects no tests."""
 cwd = "apps/code-fixer"
 command = [".venv/bin/python", "fix.py", "--json"]
-timeout_seconds = 1200       # the fixer stops itself at 15 minutes, plus a sandbox run before and after
+timeout_seconds = 1200       # the fixer starts no new turn after 15 minutes, but the turn in flight can run past it:
+                             # the per-call timeout only catches a silent stream, and test runs and the final check follow
 
 [tools.fix_code.args.repo_path]
 type = "path"
