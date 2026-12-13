@@ -8,7 +8,9 @@ Prints progress per stage, the brief, and what each stage cost. Saves the brief
 
 With --json it follows the fleet's result contract instead, so the fleet MCP server
 (and Mother) can call it: progress goes to stderr, and stdout gets exactly one JSON
-object: {agent, status: "ok"|"error", output, error, cost_usd, seconds, artifacts}."""
+object: {agent, status: "ok"|"error", output, error, cost_usd, seconds, artifacts}.
+
+    .venv/bin/python research.py --recent 10     # past briefs, newest first (free; the fleet's recent_research)"""
 
 import argparse
 import json
@@ -26,11 +28,13 @@ def contract(status: str, *, output=None, error=None, cost=0.0, seconds=0.0, art
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Question in, cited brief out.")
-    p.add_argument("question", nargs="+", help="what to research")
+    p.add_argument("question", nargs="*", help="what to research")
     p.add_argument("--sub-questions", type=int, default=config.MAX_SUB_QUESTIONS,
                    help=f"max sub-questions (default {config.MAX_SUB_QUESTIONS})")
     p.add_argument("--searches", type=int, default=config.SEARCHES_PER_WORKER,
                    help=f"max web searches per worker (default {config.SEARCHES_PER_WORKER})")
+    p.add_argument("--recent", type=int, metavar="N",
+                   help="list the N newest briefs instead of researching (free: no API call)")
     p.add_argument("--json", action="store_true",
                    help="print one JSON result on stdout, progress on stderr (the fleet's result contract)")
     args = p.parse_args()
@@ -40,6 +44,17 @@ def main() -> int:
         print(contract("error", error=message, **extra) if args.json else message,
               file=sys.stdout if args.json else sys.stderr)
         return 1
+
+    if args.recent is not None:
+        if args.question:
+            return fail("--recent lists past briefs; it takes no question")
+        if args.recent < 1:
+            return fail("--recent takes a number of briefs, 1 or more")
+        listing = report.recent(config.RUNS_DIR, args.recent)
+        print(contract("ok", output=listing) if args.json else listing)
+        return 0
+    if not args.question:
+        return fail("Ask a question: research.py \"How are US hospitals using AI scribes?\"")
 
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return fail("No ANTHROPIC_API_KEY: copy .env.example to .env and add your key.")

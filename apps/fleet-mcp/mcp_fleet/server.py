@@ -1,0 +1,220 @@
+"""The fleet's MCP server: one tool per block in fleet.toml, each a CLI that follows the result contract.
+
+    mcp-fleet --config fleet.toml           # serve over stdio (Claude Code starts it from .mcp.json)
+    mcp-fleet --config fleet.toml --check   # check the file and exit
+    mcp-fleet --config fleet.toml --list    # show each tool, its arguments and caps, and exit
+
+Each call: check the arguments against the TOML (types, caps, paths), build the argv the TOML
+lists, run it (runner.py), and return the result as text. The server runs nothing that isn't in
+the file and never runs a shell.
+
+stdout belongs to the MCP protocol (JSON-RPC over stdio): while serving, nothing here prints to it."""
+
+import argparse
+import atexit
+import inspect
+import math
+import os
+import signal
+import sys
+from pathlib import Path
+from typing import Annotated
+
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from . import __version__, registry, runner
+from .registry import Arg, Fleet, Tool
+
+CONTEXT = registry.RESERVED   # the server's own parameter, never shown to the client; no argument may take the name
+PY_TYPES = {"string": str, "int": int, "float": float, "bool": bool, "path": str}
+
+
+def check_args(tool: Tool, given: dict) -> dict:
+    """Every argument's value, checked against the TOML: numbers clamped into min..max, and anything
+    that can't be passed safely refused before the agent runs. Raises ToolError."""
+    values = {}
+    for arg in tool.args:
+        if arg.name not in given or given[arg.name] is None:
+            if arg.required:
+                raise ToolError(f"{arg.name} is required")
+            values[arg.name] = arg.default
+            continue
+        values[arg.name] = check_value(arg, given[arg.name])
+    return values
+
+
+def check_value(arg: Arg, value):
+    if arg.type in ("int", "float"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ToolError(f"{arg.name} must be a finite number")
+        if arg.type == "int":
+            if value != int(value):
+                raise ToolError(f"{arg.name} must be a whole number")
+            value = int(value)
+        else:
+            value = float(value)
+        if arg.min is not None:
+            value = max(value, arg.min)
+        if arg.max is not None:
+            value = min(value, arg.max)   # the cap: a caller can ask for less, never more
+        return int(value) if arg.type == "int" else float(value)
+    if arg.type == "bool":
+        if not isinstance(value, bool):
+            raise ToolError(f"{arg.name} must be true or false")
+        return value
+    if not isinstance(value, str):
+        raise ToolError(f"{arg.name} must be a string")
+    if "\x00" in value:
+        raise ToolError(f"{arg.name} can't contain a NUL character")
+    if arg.type == "path":
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ToolError(f"{arg.name} must be an absolute path")
+        if not path.is_dir():
+            raise ToolError(f"{path} is not a directory")
+        return str(path.resolve())
+    if value.startswith("-"):
+        # The agent's own parser would read it as an option: "--max-usd=5" as a question could
+        # override a capped flag the server set.
+        raise ToolError(f"{arg.name} can't start with '-' (the agent would read it as an option)")
+    return value
+
+
+def build_argv(tool: Tool, values: dict, program: str) -> list:
+    """The command as the TOML lists it, then the flags in the order written, then the positionals."""
+    argv = [program, *tool.command[1:]]
+    for arg in tool.args:
+        if arg.positional:
+            continue
+        value = values[arg.name]
+        if arg.type == "bool":
+            if value:
+                argv.append(arg.flag)
+        else:
+            argv += [arg.flag, text(value)]
+    argv += [text(values[arg.name]) for arg in tool.args if arg.positional]
+    return argv
+
+
+def text(value) -> str:
+    return repr(value) if isinstance(value, float) else str(value)
+
+
+def as_text(result: dict, max_chars: int) -> str:
+    """The result as an LLM reads it best: a one-line header, where the files are, then the output,
+    cut at max_chars with a pointer to the saved file. Every field comes from the agent, so each is
+    coerced: a malformed result must not crash a call that already spent money."""
+    output = result.get("output")
+    if output is None:
+        output = ""
+    elif not isinstance(output, str):
+        output = str(output)
+    files = result.get("artifacts") if isinstance(result.get("artifacts"), dict) else {}
+    if len(output) > max_chars:
+        saved = next((str(p) for name, p in files.items() if name != "trace"), None) or files.get("trace")
+        output = output[:max_chars] + f"\n\n[cut at {max_chars:,} characters; the full text is in {saved or 'its runs folder'}]"
+    try:
+        seconds = f"{float(result.get('seconds') or 0):.0f}s"
+    except (TypeError, ValueError):
+        seconds = "?s"
+    header = f"{result.get('agent') or '?'} · {runner.spent(result.get('cost_usd', 0))} · {seconds}"
+    return "\n".join([header] + [f"{name}: {path}" for name, path in files.items()] + ["", output])
+
+
+def make_tool(tool: Tool, fleet: Fleet):
+    """An async function the SDK can register: its signature is built from the TOML's arguments, so
+    the input schema the client sees is exactly those, with the server's context parameter hidden."""
+
+    async def call(**kwargs) -> str:
+        ctx = kwargs.pop(CONTEXT, None)
+        values = check_args(tool, kwargs)
+        program = tool.executable()
+        if not program:
+            raise ToolError(f"{tool.name} isn't installed: {tool.command[0]} isn't in {tool.cwd} "
+                            "(set up that agent as its README says)")
+        progress = ctx.report_progress if ctx is not None else None
+        try:
+            result = await runner.run(build_argv(tool, values, program), tool.cwd, tool.timeout,
+                                      name=tool.name, progress=progress, grace=fleet.stop_grace)
+        except runner.RunError as e:
+            raise ToolError(str(e)) from None
+        return as_text(result, fleet.max_output_chars)
+
+    params, annotations = [], {}
+    for arg in tool.args:
+        note = arg.description
+        if arg.min is not None or arg.max is not None:
+            note += f" From {arg.min if arg.min is not None else 'any'} to {arg.max if arg.max is not None else 'any'}; " \
+                    "a value outside is moved to the nearest end."
+        if arg.type == "path":
+            note += " An absolute path to an existing folder."
+        kind = Annotated[PY_TYPES[arg.type], Field(description=note.strip() or None)]
+        default = inspect.Parameter.empty if arg.required else arg.default
+        params.append(inspect.Parameter(arg.name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=kind))
+        annotations[arg.name] = kind
+    params.append(inspect.Parameter(CONTEXT, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context))
+    annotations[CONTEXT] = Context
+    annotations["return"] = str
+    call.__signature__ = inspect.Signature(params, return_annotation=str)
+    call.__annotations__ = annotations
+    call.__name__ = call.__qualname__ = tool.name.replace("-", "_")
+    call.__doc__ = tool.description
+    return call
+
+
+def build(fleet: Fleet) -> MCPServer:
+    server = MCPServer("fleet", version=__version__)   # named explicitly: mcp 2.x changed the default name
+    for tool in fleet.tools.values():
+        server.add_tool(make_tool(tool, fleet), name=tool.name, description=tool.description,
+                        structured_output=False)
+    return server
+
+
+def exit_on_signal(signum, frame):
+    """SIGTERM or SIGHUP: stop every agent still running, then exit. A signal handler can't wait
+    on the event loop, so this is synchronous, with a short grace for the agents' own cleanup."""
+    runner.stop_all(grace=1.0)
+    os._exit(128 + signum)
+
+
+def main(argv: list | None = None) -> int:
+    p = argparse.ArgumentParser(prog="mcp-fleet", description="One MCP server for every CLI agent in a fleet.toml.")
+    p.add_argument("--config", default="fleet.toml", help="the fleet.toml to serve (default: ./fleet.toml)")
+    p.add_argument("--check", action="store_true", help="check the file, say what's missing, and exit")
+    p.add_argument("--list", action="store_true", help="list the tools, their arguments and caps, and exit")
+    p.add_argument("--version", action="version", version=f"mcp-fleet {__version__}")
+    args = p.parse_args(argv)
+    try:
+        fleet = registry.load(args.config)
+    except registry.ConfigError as e:
+        print(f"mcp-fleet: {e}", file=sys.stderr)
+        return 2
+    if args.list:
+        print(registry.describe(fleet))   # not serving: stdout is the terminal's
+        return 0
+    if args.check:
+        names = ", ".join(fleet.tools)
+        print(f"{fleet.path}: OK, {len(fleet.tools)} tool{'s' if len(fleet.tools) != 1 else ''} ({names})")
+        for tool in registry.missing(fleet):
+            print(f"  {tool.name}: not installed yet ({tool.command[0]} isn't in {tool.cwd}); its calls will say so")
+        return 0
+
+    server = build(fleet)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, exit_on_signal)
+    atexit.register(runner.stop_all)
+    for tool in registry.missing(fleet):
+        print(f"mcp-fleet: {tool.name} isn't installed yet ({tool.command[0]} in {tool.cwd})", file=sys.stderr)
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        runner.stop_all()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

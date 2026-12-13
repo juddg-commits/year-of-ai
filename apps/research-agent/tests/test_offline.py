@@ -311,5 +311,59 @@ class Revalidate(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
+class Recent(unittest.TestCase):
+    """research.py --recent N: the fleet's free recent_research tool."""
+
+    def runs(self, d):
+        runs = Path(d)
+        (runs / "20260901-100000-older.json").write_text(json.dumps({"question": "Older?", "total_cost": 1.0}))
+        (runs / "20260928-093154-newer.json").write_text(json.dumps({"question": "Newer?", "total_cost": 1.36}))
+        (runs / "20260928-100000-FAILED.json").write_text(json.dumps({"question": "Broken?"}))
+        (runs / "20260929-100000-odd.json").write_text(json.dumps({"question": "Odd?", "total_cost": "n/a"}))
+        return runs
+
+    def test_lists_newest_first_and_skips_failed_and_unreadable_runs(self):
+        from research_agent import report
+        with tempfile.TemporaryDirectory() as d:
+            listing = report.recent(self.runs(d), limit=10)
+            self.assertEqual(listing.splitlines()[0], "- 2026-09-28 · $1.36 · Newer?")
+            self.assertIn(f"brief: {Path(d) / '20260928-093154-newer.md'}", listing)
+            self.assertIn("Older?", listing)
+            self.assertNotIn("Broken?", listing)
+            self.assertNotIn("Odd?", listing)
+            self.assertEqual(len(report.recent(Path(d), limit=1).splitlines()), 2)
+            self.assertEqual(report.recent(Path(d) / "empty", limit=5), "No research briefs yet.")
+
+    def cli(self, *argv, runs_dir):
+        import io
+        import research
+        from contextlib import redirect_stdout
+        from research_agent import config
+        out = io.StringIO()
+        with mock.patch.object(config, "RUNS_DIR", runs_dir), mock.patch.object(sys, "argv", ["research.py", *argv]), \
+                mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}), redirect_stdout(out), \
+                mock.patch("research_agent.agent.run", side_effect=AssertionError("no research may start")):
+            code = research.main()
+        return code, out.getvalue()
+
+    def test_the_cli_follows_the_result_contract_and_spends_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, out = self.cli("--json", "--recent", "1", runs_dir=self.runs(d))
+        result = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(code, 0)
+        self.assertEqual((result["agent"], result["status"], result["cost_usd"]), ("research-agent", "ok", 0))
+        self.assertTrue(result["output"].startswith("- 2026-09-28 · $1.36 · Newer?"))
+
+    def test_recent_takes_no_question_and_a_question_is_still_required_without_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, out = self.cli("--json", "--recent", "3", "Why?", runs_dir=Path(d))
+            self.assertEqual((code, json.loads(out)["status"]), (1, "error"))
+            code, out = self.cli("--json", runs_dir=Path(d))
+            self.assertEqual(code, 1)
+            self.assertIn("Ask a question", json.loads(out)["error"])
+            code, out = self.cli("--json", "--recent", "0", runs_dir=Path(d))
+            self.assertEqual(code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

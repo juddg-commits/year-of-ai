@@ -21,6 +21,7 @@ ARG_KEYS = {"type", "description", "positional", "flag", "default", "min", "max"
 TOOL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 FLAG = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9_.-]*$")
 MAX_TIMEOUT = 24 * 60 * 60
+RESERVED = "ctx"            # the server's own context parameter
 
 DEFAULT_MAX_OUTPUT_CHARS = 40_000   # Claude Code caps a tool result at ~25k tokens; past this, read the file
 DEFAULT_STOP_GRACE = 5.0            # seconds between the interrupt and the kill when a call is stopped
@@ -176,6 +177,8 @@ def parse_arg(tool: str, name: str, spec, fail) -> Arg:
     label = f"tools.{tool}.args.{name}"
     if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_") or not name.isascii():
         fail(f"argument name {name!r}: use a lowercase identifier like max_usd (no leading _)", here)
+    if name == RESERVED:
+        fail(f"argument name {name!r} is the server's own; pick another", here)
     if not isinstance(spec, dict):
         fail(f"{label} must be a table", here)
     unknown(spec, ARG_KEYS, here, fail)

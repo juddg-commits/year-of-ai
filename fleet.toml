@@ -1,0 +1,116 @@
+# fleet.toml: every tool the fleet MCP server offers. Nothing not listed here can run.
+# Each tool is a CLI that follows the result contract (apps/fleet-mcp/README.md): progress on stderr,
+# one JSON object on stdout. Paths are relative to this file. min and max are caps: a caller can ask
+# for less, never more. Check it with: apps/fleet-mcp/.venv/bin/mcp-fleet --config fleet.toml --check
+
+[fleet]
+max_output_chars = 40000     # Claude Code caps a tool result at ~25k tokens; past this, the result points at the file
+stop_grace_seconds = 5       # a stopped call gets an interrupt, then this long to clean up, then a kill
+
+[tools.research]
+description = """Research a question on the web and return a brief in which every sentence cites its source.
+
+Costs real money and time: the tuned run cost $1.25 and took 2.5 minutes with the defaults
+(4 sub-questions, 3 searches each; before quote recovery). On the shipped code, sub_questions=2,
+searches=1 cost $0.37 and took 7.5 minutes, mostly waiting on web search; fine for narrow questions.
+Call recent_research first: an existing brief may already answer the question for free."""
+cwd = "apps/research-agent"
+command = [".venv/bin/python", "research.py", "--json"]
+timeout_seconds = 900        # the saved research runs took 1.2 to 7.5 minutes
+
+[tools.research.args.question]
+type = "string"
+description = "The question to research."
+positional = true
+
+[tools.research.args.sub_questions]
+type = "int"
+description = "How many sub-questions to research in parallel."
+flag = "--sub-questions"
+default = 4
+min = 1
+max = 4
+
+[tools.research.args.searches]
+type = "int"
+description = "Web searches per sub-question: the main cost driver."
+flag = "--searches"
+default = 3
+min = 1
+max = 3
+
+[tools.recent_research]
+description = """List past research briefs, newest first: date, cost, question, and the brief's file path.
+Free. Read a brief's file to reuse it instead of paying for a new run."""
+cwd = "apps/research-agent"
+command = [".venv/bin/python", "research.py", "--json"]
+timeout_seconds = 60
+
+[tools.recent_research.args.limit]
+type = "int"
+description = "How many briefs to list."
+flag = "--recent"
+default = 10
+min = 1
+max = 100
+
+[tools.fix_code]
+description = """Fix a small Python repo whose tests fail, and return a patch checked in a fresh sandbox run.
+
+Never edits the repo: it works on a copy and returns a patch to review and apply (git apply),
+the before/after test results and the trace. Python with pytest-compatible tests only; the
+sandbox has Python 3.12 and pytest and no network, so tests that need other packages can't run.
+Costs real money: about $0.06 a fix on the dev eval, at most max_usd ($0.50 is the ceiling).
+Fails without spending if the tests already pass or the command collects no tests."""
+cwd = "apps/code-fixer"
+command = [".venv/bin/python", "fix.py", "--json"]
+timeout_seconds = 1200       # the fixer stops itself at 15 minutes, plus a sandbox run before and after
+
+[tools.fix_code.args.repo_path]
+type = "path"
+description = "The repo to fix. It is copied, never modified."
+positional = true
+
+[tools.fix_code.args.test_command]
+type = "string"
+description = "The command that runs its tests. It travels as one argument; the fixer splits it, and no shell runs it."
+flag = "--test"
+default = "python -m pytest -q"
+
+[tools.fix_code.args.max_usd]
+type = "float"
+description = "Dollar ceiling for this fix."
+flag = "--max-usd"
+default = 0.50
+min = 0.01
+max = 0.50
+
+[tools.run_in_sandbox]
+description = """Run a command against a copy of a repo in a locked-down container, and return the exit code,
+the time, the pytest summary when the command is pytest, and the output (the full output is saved).
+
+Free: no model is called. The container has Python 3.12 and pytest, no network, 512 MB of memory and
+one CPU, and nothing it writes survives. The repo is copied first (at most 3,000 files and 30 MB),
+never modified. Needs docker and the code fixer's sandbox image."""
+cwd = "apps/code-fixer"
+command = [".venv/bin/python", "sandbox.py", "--json"]
+timeout_seconds = 420        # the run's own cap is 300 seconds, plus the copy and the container's start
+
+[tools.run_in_sandbox.args.repo_path]
+type = "path"
+description = "The repo to run it in. It is copied, never modified."
+positional = true
+
+[tools.run_in_sandbox.args.command]
+type = "string"
+description = "The command to run, split like a shell would split it, but no shell runs it."
+flag = "--command"
+default = "python -m pytest -q"
+
+[tools.run_in_sandbox.args.timeout_seconds]
+type = "int"
+description = "Seconds before the container is killed."
+flag = "--timeout"
+default = 60
+min = 1
+max = 300

@@ -71,6 +71,25 @@ def save(run) -> tuple:
     return md, js
 
 
+def recent(runs_dir, limit: int) -> str:
+    """Past briefs, newest first: date, cost, question and the brief's path. Failed runs are skipped.
+    Free: it only reads the traces in runs/."""
+    rows = []
+    for trace in sorted(runs_dir.glob("*.json"), reverse=True):   # names start with the timestamp
+        if trace.name.endswith("-FAILED.json"):
+            continue
+        try:
+            t = json.loads(trace.read_text())
+            cost = float(t.get("total_cost") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        day = f"{trace.name[:4]}-{trace.name[4:6]}-{trace.name[6:8]}"
+        rows.append(f"- {day} · ${cost:.2f} · {t.get('question', '?')}\n  brief: {trace.with_suffix('.md')}")
+        if len(rows) >= limit:
+            break
+    return "\n".join(rows) or "No research briefs yet."
+
+
 def save_failed(run, error: str):
     """What a failed run did before it stopped, and what it cost."""
     config.RUNS_DIR.mkdir(exist_ok=True)

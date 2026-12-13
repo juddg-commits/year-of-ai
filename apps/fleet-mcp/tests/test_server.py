@@ -1,32 +1,63 @@
-"""Offline tests for the fleet MCP server: fake agents stand in for real ones, no API calls.
+"""Offline tests for the fleet MCP server: fake agents stand in for real ones, no API calls, free.
 Run: .venv/bin/python -m unittest discover tests"""
 
 import asyncio
 import json
+import math
+import os
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import server  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
+from mcp_fleet import registry, runner, server  # noqa: E402
+
+REPO_TOML = Path(__file__).resolve().parents[3] / "fleet.toml"
 OK = {"agent": "fake-agent", "status": "ok", "output": "# Brief\nAll cited [S1].", "error": None,
       "cost_usd": 0.42, "seconds": 12.3, "artifacts": {"brief": "/runs/x.md", "trace": "/runs/x.json"}}
 
 
 def fake_agent(stdout: str = "", stderr: str = "", sleep: float = 0, code: int = 0) -> list:
-    """Args for `python -c` that behave like an agent CLI."""
-    script = (f"import sys, time\nsys.stderr.write({stderr!r})\ntime.sleep({sleep})\n"
+    """argv for a `python -c` script that behaves like an agent CLI."""
+    script = (f"import sys, time\nsys.stderr.write({stderr!r})\nsys.stderr.flush()\ntime.sleep({sleep})\n"
               f"sys.stdout.write({stdout!r})\nsys.exit({code})")
-    return ["-c", script]
+    return [sys.executable, "-c", script]
 
 
-def run(args, **kw):
-    return asyncio.run(server.run_agent(Path(tempfile.gettempdir()), args, python=sys.executable, **kw))
+def run(argv, timeout=30, **kw):
+    return asyncio.run(runner.run(argv, tempfile.gettempdir(), timeout, name="fake-agent", **kw))
+
+
+def gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:   # a zombie still answers kill(0); ps knows better
+        return "Z" in os.popen(f"ps -o stat= -p {pid}").read()
+    except OSError:
+        return False
+
+
+def wait_gone(pid: int, seconds: float = 10) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if gone(pid):
+            return True
+        time.sleep(0.05)
+    return gone(pid)
+
+
+def fleet_with(tool_toml: str, folder: Path) -> registry.Fleet:
+    path = folder / "fleet.toml"
+    path.write_text(textwrap.dedent(tool_toml))
+    return registry.load(path)
 
 
 class RunAgent(unittest.TestCase):
@@ -36,102 +67,388 @@ class RunAgent(unittest.TestCase):
 
     def test_agent_error_becomes_a_tool_error_with_what_it_spent(self):
         failed = {**OK, "status": "error", "error": "Stopped: no evidence", "cost_usd": 0.7, "output": None}
-        with self.assertRaisesRegex(ToolError, r"Stopped: no evidence \(spent \$0\.70\)"):
+        with self.assertRaisesRegex(runner.RunError, r"Stopped: no evidence \(spent \$0\.70\)"):
             run(fake_agent(stdout=json.dumps(failed), code=1))
 
     def test_crash_without_a_result_reports_the_last_output(self):
-        with self.assertRaisesRegex(ToolError, "without a result(.|\n)*Traceback: boom"):
+        with self.assertRaisesRegex(runner.RunError, "without a result(.|\n)*spent is unknown(.|\n)*Traceback: boom"):
             run(fake_agent(stderr="[1/6] Planning…\nTraceback: boom\n", code=1))
+
+    def test_a_result_that_isnt_an_object_is_no_result(self):
+        for stdout in ['[1, 2]', '"ok"', '{"status": "ok"', '']:
+            with self.subTest(stdout=stdout), self.assertRaisesRegex(runner.RunError, "without a result"):
+                run(fake_agent(stdout=stdout))
 
     def test_a_stuck_agent_is_stopped_at_the_timeout(self):
         start = time.time()
-        with self.assertRaisesRegex(ToolError, "ran past"):
-            run(fake_agent(stdout=json.dumps(OK), sleep=30), timeout=0.5)
+        with self.assertRaisesRegex(runner.RunError, "ran past 0.5s and was stopped"):
+            run(fake_agent(stdout=json.dumps(OK), sleep=30), timeout=0.5, grace=1)
         self.assertLess(time.time() - start, 5)       # killed, not waited out
+        self.assertEqual(runner.running, {})
 
     def test_a_failed_run_names_its_trace(self):
         failed = {**OK, "status": "error", "error": "Not fixed (the model finished).", "cost_usd": 0.08, "output": None}
-        with self.assertRaisesRegex(ToolError, r"Not fixed \(the model finished\)\. \(spent \$0\.08\)\ntrace: /runs/x\.json"):
+        with self.assertRaisesRegex(runner.RunError, r"Not fixed \(the model finished\)\. \(spent \$0\.08\)\ntrace: /runs/x\.json"):
             run(fake_agent(stdout=json.dumps(failed), code=1))
 
-    def test_missing_venv_says_how_to_fix_it(self):
-        with self.assertRaisesRegex(ToolError, "isn't installed"):
-            asyncio.run(server.run_agent(Path("/nonexistent/some-agent"), ["x.py"]))
+    def test_an_odd_cost_is_reported_as_unknown_not_a_crash(self):
+        for cost in ["lots", None, -1, "nan", [1]]:
+            failed = {**OK, "status": "error", "error": "Stopped", "cost_usd": cost, "artifacts": "not a dict"}
+            with self.subTest(cost=cost), self.assertRaisesRegex(runner.RunError, r"^Stopped \(spent unknown\)$"):
+                run(fake_agent(stdout=json.dumps(failed), code=1))
+
+    def test_a_stderr_line_past_the_stream_limit_does_not_end_the_run(self):
+        result = run(fake_agent(stdout=json.dumps(OK), stderr="x" * 300_000 + "\n[2/3] still going\n"))
+        self.assertEqual(result, OK)
+
+    def test_progress_lines_are_relayed_and_a_failing_relay_never_stops_the_run(self):
+        seen = []
+
+        async def progress(done, total, message):
+            seen.append((done, total, message))
+            raise RuntimeError("the client went away")
+
+        result = run(fake_agent(stdout=json.dumps(OK), stderr="[1/3] Planning\nnot a stage\n[2/3] Searching\n"),
+                     progress=progress)
+        self.assertEqual(result, OK)
+        self.assertEqual(seen, [(0, 3, "[1/3] Planning"), (1, 3, "[2/3] Searching")])
+
+    def test_the_agent_gets_no_stdin(self):
+        # The server's stdin is the MCP protocol: an agent that reads it would steal the client's messages.
+        script = "import sys, json\ndata = sys.stdin.read()\nprint(json.dumps({'status': 'ok', 'output': repr(data)}))"
+        self.assertEqual(run([sys.executable, "-c", script])["output"], "''")
+
+    def test_a_program_that_cannot_start_is_a_run_error(self):
+        with self.assertRaisesRegex(runner.RunError, "couldn't start"):
+            run(["/nonexistent/agent", "--json"])
 
 
-class Tools(unittest.TestCase):
-    def test_research_enforces_the_cost_ceiling(self):
+class Stopping(unittest.TestCase):
+    """A cancelled or stuck call stops its agent: the whole process group, after a chance to clean up."""
+
+    def agent(self, folder: Path, handles_interrupt: bool = True) -> list:
+        # Writes its pid and a grandchild's pid, then sleeps. On an interrupt, its `finally` leaves a file,
+        # as the code fixer's removes its container.
+        script = textwrap.dedent(f"""
+            import os, signal, subprocess, sys, time
+            from pathlib import Path
+            folder = Path({str(folder)!r})
+            if not {handles_interrupt}:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            (folder / "pids").write_text(f"{{os.getpid()}} {{child.pid}}")
+            try:
+                time.sleep(60)
+            finally:
+                (folder / "cleaned-up").write_text("yes")
+        """)
+        return [sys.executable, "-c", script]
+
+    def pids(self, folder: Path) -> list:
+        deadline = time.monotonic() + 10
+        while not (folder / "pids").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return [int(p) for p in (folder / "pids").read_text().split()]
+
+    def test_a_cancelled_call_kills_the_agent_and_what_it_started(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+
+            async def main():
+                task = asyncio.create_task(runner.run(self.agent(folder), d, 60, name="fake", grace=5))
+                while not (folder / "pids").exists():
+                    await asyncio.sleep(0.02)
+                await asyncio.sleep(0.2)    # let it reach its try block
+                started = time.monotonic()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                return time.monotonic() - started
+
+            seconds = asyncio.run(main())
+            agent, grandchild = self.pids(folder)
+            self.assertTrue(wait_gone(agent), "the agent is still running")
+            self.assertTrue(wait_gone(grandchild), "the agent's own child is still running")
+            self.assertEqual((folder / "cleaned-up").read_text(), "yes")   # the interrupt let its finally run
+            self.assertLess(seconds, 3)
+            self.assertEqual(runner.running, {})
+
+    def test_an_agent_that_ignores_the_interrupt_is_killed_after_the_grace(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            start = time.monotonic()
+            with self.assertRaisesRegex(runner.RunError, "ran past"):
+                asyncio.run(runner.run(self.agent(folder, handles_interrupt=False), d, 1, name="fake", grace=0.5))
+            self.assertLess(time.monotonic() - start, 6)
+            agent, grandchild = self.pids(folder)
+            self.assertTrue(wait_gone(agent) and wait_gone(grandchild))
+            self.assertFalse((folder / "cleaned-up").exists())
+
+    def test_stop_all_kills_every_running_agent(self):
+        # What the server does on SIGTERM, SIGHUP and at exit.
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+
+            async def main():
+                task = asyncio.create_task(runner.run(self.agent(folder), d, 60, name="fake"))
+                while not (folder / "pids").exists():
+                    await asyncio.sleep(0.02)
+                await asyncio.sleep(0.2)
+                runner.stop_all(grace=2)
+                with self.assertRaises(runner.RunError):   # it exited without a result
+                    await task
+
+            asyncio.run(main())
+            agent, grandchild = self.pids(folder)
+            self.assertTrue(wait_gone(agent) and wait_gone(grandchild))
+            self.assertTrue((folder / "cleaned-up").exists())
+
+
+TOOLS = """\
+[fleet]
+max_output_chars = 1000
+stop_grace_seconds = 1
+
+[tools.echo]
+description = "Echo its argv back as the output."
+command = [{python!r}, "-c", "import json, sys; print(json.dumps({{'agent': 'echo', 'status': 'ok', 'output': json.dumps(sys.argv[1:])}}))"]
+timeout_seconds = 30
+
+[tools.echo.args.text]
+type = "string"
+positional = true
+
+[tools.echo.args.folder]
+type = "path"
+positional = true
+
+[tools.echo.args.count]
+type = "int"
+flag = "--count"
+default = 2
+min = 1
+max = 3
+
+[tools.echo.args.ratio]
+type = "float"
+flag = "--ratio"
+default = 0.5
+max = 1
+
+[tools.echo.args.loud]
+type = "bool"
+flag = "--loud"
+default = false
+
+[tools.missing]
+description = "Not installed yet."
+command = ["venv/bin/agent", "--json"]
+timeout_seconds = 30
+"""
+
+
+class FromTheToml(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name).resolve()
+        self.fleet = fleet_with(TOOLS.format(python=sys.executable), self.dir)
+        self.mcp = server.build(self.fleet)
+
+    def call(self, name, **args) -> str:
+        result = asyncio.run(self.mcp.call_tool(name, args))
+        text = result.content[0].text
+        if result.is_error:
+            raise ToolError(text)
+        return text
+
+    def echoed(self, **args) -> list:
+        text = self.call("echo", **{"text": "hi", "folder": str(self.dir), **args})
+        return json.loads(text.split("\n\n", 1)[1])
+
+    def test_argv_is_built_as_listed_flags_then_positionals(self):
+        self.assertEqual(self.echoed(), ["--count", "2", "--ratio", "0.5", "hi", str(self.dir)])
+        self.assertEqual(self.echoed(count=3, ratio=0.25, loud=True, text="two words"),
+                         ["--count", "3", "--ratio", "0.25", "--loud", "two words", str(self.dir)])
+
+    def test_each_number_is_clamped_into_its_range(self):
+        for asked, sent in [(99, "3"), (0, "1"), (-5, "1"), (2, "2"), (2.0, "2")]:
+            with self.subTest(count=asked):
+                self.assertEqual(self.echoed(count=asked)[1], sent)
+        for asked, sent in [(5, "1.0"), (-3, "-3.0"), (0.001, "0.001")]:   # ratio has a max and no min
+            with self.subTest(ratio=asked):
+                self.assertEqual(self.echoed(ratio=asked)[3], sent)
+
+    def test_what_cannot_be_passed_safely_is_refused(self):
+        refusals = [
+            (dict(count=2.5), "count"), (dict(count="many"), "count"),
+            (dict(ratio=math.nan), "finite"), (dict(ratio=math.inf), "finite"), (dict(ratio="x"), "ratio"),
+            (dict(loud="sure"), "loud"),
+            (dict(text="--count=99"), "can't start with '-'"), (dict(text="-h"), "can't start with '-'"),
+            (dict(text="a\x00b"), "NUL"),
+            (dict(folder="relative/dir"), "absolute"), (dict(folder=str(self.dir / "nope")), "not a directory"),
+            (dict(text=None), "text"),
+        ]
+        for args, message in refusals:
+            with self.subTest(args=args), self.assertRaisesRegex(ToolError, message):
+                self.echoed(**args)
+
+    def test_a_path_is_passed_resolved(self):
+        (self.dir / "sub").mkdir()
+        self.assertEqual(self.echoed(folder=str(self.dir / "sub" / ".."))[-1], str(self.dir))
+
+    def test_the_client_sees_exactly_the_tomls_arguments(self):
+        tools = {t.name: t for t in asyncio.run(self.mcp.list_tools())}
+        self.assertEqual(set(tools), {"echo", "missing"})
+        schema = tools["echo"].input_schema
+        self.assertEqual(list(schema["properties"]), ["text", "folder", "count", "ratio", "loud"])
+        self.assertEqual(sorted(schema["required"]), ["folder", "text"])
+        self.assertEqual(schema["properties"]["count"]["default"], 2)
+        self.assertEqual(schema["properties"]["count"]["type"], "integer")
+        self.assertIn("From 1 to 3", schema["properties"]["count"]["description"])
+        self.assertNotIn("maximum", schema["properties"]["count"])   # a cap is clamped, never refused
+        self.assertEqual(tools["echo"].description, "Echo its argv back as the output.")
+        self.assertEqual(tools["missing"].input_schema["properties"], {})
+
+    def test_a_tool_that_isnt_installed_says_so_and_runs_nothing(self):
+        with self.assertRaisesRegex(ToolError, "missing isn't installed: venv/bin/agent isn't in"):
+            self.call("missing")
+
+    def test_long_output_is_cut_and_points_to_the_file(self):
+        text = server.as_text({**OK, "output": "x" * 1500}, 1000)
+        self.assertIn("[cut at 1,000 characters; the full text is in /runs/x.md]", text)
+        self.assertLess(len(text), 1300)
+        patch = server.as_text({**OK, "output": "x" * 1500, "artifacts": {"trace": "/t.json", "patch": "/p.patch"}}, 1000)
+        self.assertIn("the full text is in /p.patch", patch)
+
+    def test_a_malformed_result_still_reads_as_text(self):
+        text = server.as_text({"status": "ok", "output": {"a": 1}, "cost_usd": "?", "seconds": "slow",
+                               "artifacts": ["x"]}, 1000)
+        self.assertEqual(text, "? · unknown · ?s\n\n{'a': 1}")
+
+
+class TheRepoFleet(unittest.TestCase):
+    """The repo's own fleet.toml, with a fake runner: the three tools Mother had, plus run_in_sandbox."""
+
+    def setUp(self):
+        self.fleet = registry.load(REPO_TOML)
+        self.mcp = server.build(self.fleet)
+
+    def call(self, name, **args):
         seen = {}
 
-        async def fake_run_agent(app, args, ctx=None):
-            seen["args"] = args
-            return OK
+        async def fake_run(argv, cwd, timeout, **kw):
+            seen.update(argv=argv, cwd=cwd, timeout=timeout, **kw)
+            return {**OK, "agent": name, "artifacts": {"trace": "/runs/f.json", "patch": "/runs/f.patch"}}
 
-        with mock.patch.object(server, "run_agent", fake_run_agent):
-            text = asyncio.run(server.research("Why?", ctx=None, sub_questions=10, searches=99))
-        self.assertEqual(seen["args"], ["research.py", "--json", "--sub-questions", "4", "--searches", "3", "Why?"])
-        self.assertTrue(text.startswith("fake-agent · $0.42 · 12s\nbrief: /runs/x.md\ntrace: /runs/x.json\n\n# Brief"))
+        with mock.patch.object(runner, "run", fake_run), \
+                mock.patch.object(registry.Tool, "executable", lambda tool: "PROGRAM"):
+            result = asyncio.run(self.mcp.call_tool(name, args))
+        if result.is_error:
+            raise ToolError(result.content[0].text)
+        return seen, result.content[0].text
 
     def test_the_client_never_sees_the_context_parameter(self):
-        tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
-        self.assertEqual(set(tools), {"research", "recent_research", "fix_code"})
+        tools = {t.name: t for t in asyncio.run(self.mcp.list_tools())}
+        self.assertEqual(set(tools), {"research", "recent_research", "fix_code", "run_in_sandbox"})
         self.assertEqual(set(tools["research"].input_schema["properties"]), {"question", "sub_questions", "searches"})
         self.assertEqual(set(tools["fix_code"].input_schema["properties"]), {"repo_path", "test_command", "max_usd"})
         self.assertEqual(tools["fix_code"].input_schema["required"], ["repo_path"])
+        self.assertEqual(set(tools["recent_research"].input_schema["properties"]), {"limit"})
+        self.assertEqual(set(tools["run_in_sandbox"].input_schema["properties"]), {"repo_path", "command", "timeout_seconds"})
+        self.assertIn("$1.25", tools["research"].description)   # the costs, in the TOML author's words
 
-    def call_fix(self, repo, **kw):
-        seen = {}
+    def test_research_enforces_the_cost_ceiling(self):
+        seen, text = self.call("research", question="Why?", sub_questions=10, searches=99)
+        self.assertEqual(seen["argv"], ["PROGRAM", "research.py", "--json", "--sub-questions", "4", "--searches", "3", "Why?"])
+        self.assertEqual(seen["cwd"], REPO_TOML.parent / "apps" / "research-agent")
+        self.assertEqual(seen["timeout"], 900)
+        self.assertEqual(seen["grace"], 5)
+        self.assertTrue(text.startswith("research · $0.42 · 12s\ntrace: /runs/f.json\npatch: /runs/f.patch\n\n# Brief"))
 
-        async def fake_run_agent(app, args, ctx=None, **opts):
-            seen.update(app=app, args=args, **opts)
-            return {**OK, "agent": "code-fixer", "artifacts": {"trace": "/runs/f.json", "patch": "/runs/f.patch"}}
-
-        with mock.patch.object(server, "run_agent", fake_run_agent):
-            text = asyncio.run(server.fix_code(str(repo), ctx=None, **kw))
-        return seen, text
+    def test_recent_research_is_the_research_agents_flag(self):
+        seen, _ = self.call("recent_research")
+        self.assertEqual(seen["argv"], ["PROGRAM", "research.py", "--json", "--recent", "10"])
+        seen, _ = self.call("recent_research", limit=1000)
+        self.assertEqual(seen["argv"][-1], "100")
 
     def test_fix_code_enforces_the_dollar_ceiling(self):
         with tempfile.TemporaryDirectory() as d:
-            for asked, sent in [(5, "0.50"), (0.5, "0.50"), (0.2, "0.20"), (0.001, "0.01")]:
-                seen, _ = self.call_fix(d, max_usd=asked)
-                self.assertEqual(seen["args"][seen["args"].index("--max-usd") + 1], sent, f"asked for {asked}")
-            seen, text = self.call_fix(d)
-        self.assertEqual(seen["app"], server.CODE_FIXER)
-        self.assertEqual(seen["timeout"], server.FIX_TIMEOUT)
-        self.assertEqual(seen["args"], ["fix.py", "--json", "--test", "python -m pytest -q", "--max-usd", "0.50",
+            # 0 and below are moved to the $0.01 floor (the server used to refuse them; the TOML clamps every number)
+            for asked, sent in [(5, "0.5"), (0.5, "0.5"), (0.2, "0.2"), (0.001, "0.01"), (0, "0.01"), (-1, "0.01")]:
+                seen, _ = self.call("fix_code", repo_path=d, max_usd=asked)
+                self.assertEqual(seen["argv"][seen["argv"].index("--max-usd") + 1], sent, f"asked for {asked}")
+            seen, text = self.call("fix_code", repo_path=d)
+        self.assertEqual(seen["timeout"], 1200)
+        self.assertEqual(seen["argv"], ["PROGRAM", "fix.py", "--json", "--test", "python -m pytest -q", "--max-usd", "0.5",
                                         str(Path(d).resolve())])
-        self.assertTrue(text.startswith("code-fixer · $0.42 · 12s\ntrace: /runs/f.json\npatch: /runs/f.patch\n\n"))
+        self.assertTrue(text.startswith("fix_code · $0.42 · 12s\ntrace: /runs/f.json\npatch: /runs/f.patch\n\n"))
 
     def test_fix_code_passes_the_test_command_as_one_argument(self):
         with tempfile.TemporaryDirectory() as d:
-            seen, _ = self.call_fix(d, test_command="python -m pytest -q tests/unit; rm -rf /")
-        self.assertIn("python -m pytest -q tests/unit; rm -rf /", seen["args"])   # fix.py splits it; no shell runs it
+            seen, _ = self.call("fix_code", repo_path=d, test_command="python -m pytest -q tests/unit; rm -rf /")
+        self.assertIn("python -m pytest -q tests/unit; rm -rf /", seen["argv"])   # fix.py splits it; no shell runs it
 
     def test_fix_code_refuses_bad_input_before_running_anything(self):
         with tempfile.TemporaryDirectory() as d:
-            for bad in [0, -1, float("nan"), float("inf")]:
+            for bad in [float("nan"), float("inf"), "lots"]:
                 with self.assertRaisesRegex(ToolError, "max_usd"):
-                    self.call_fix(d, max_usd=bad)
+                    self.call("fix_code", repo_path=d, max_usd=bad)
             with self.assertRaisesRegex(ToolError, "not a directory"):
-                self.call_fix(Path(d) / "missing")
+                self.call("fix_code", repo_path=str(Path(d) / "missing"))
         with self.assertRaisesRegex(ToolError, "absolute"):
-            self.call_fix("relative/repo")
+            self.call("fix_code", repo_path="relative/repo")
 
-    def test_long_output_is_cut_and_points_to_the_file(self):
-        text = server.as_text({**OK, "output": "x" * (server.MAX_OUTPUT_CHARS + 500)})
-        self.assertIn("the full text is in /runs/x.md", text)
-        self.assertLess(len(text), server.MAX_OUTPUT_CHARS + 300)
-
-    def test_recent_research_lists_newest_first_and_skips_failed_runs(self):
+    def test_run_in_sandbox_caps_its_timeout(self):
         with tempfile.TemporaryDirectory() as d:
-            runs = Path(d)
-            (runs / "20260901-100000-older.json").write_text(json.dumps({"question": "Older?", "total_cost": 1.0}))
-            (runs / "20260928-093154-newer.json").write_text(json.dumps({"question": "Newer?", "total_cost": 1.36}))
-            (runs / "20260928-100000-FAILED.json").write_text(json.dumps({"question": "Broken?"}))
-            listing = server.list_runs(runs, limit=10)
-        self.assertEqual(listing.splitlines()[0], "- 2026-09-28 · $1.36 · Newer?")
-        self.assertIn("Older?", listing)
-        self.assertNotIn("Broken?", listing)
+            seen, _ = self.call("run_in_sandbox", repo_path=d, command="python -m pytest -q -x", timeout_seconds=9999)
+        self.assertEqual(seen["argv"], ["PROGRAM", "sandbox.py", "--json", "--command", "python -m pytest -q -x",
+                                        "--timeout", "300", str(Path(d).resolve())])
+        self.assertEqual(seen["timeout"], 420)
+
+
+class ThroughAClient(unittest.TestCase):
+    """An MCP client session in this process: progress notifications reach the caller, errors come back as errors."""
+
+    def test_progress_and_errors_reach_the_client(self):
+        from mcp import Client
+        with tempfile.TemporaryDirectory() as d:
+            agent = Path(d) / "agent.py"
+            agent.write_text(textwrap.dedent("""
+                import json, sys
+                print("[1/2] Planning", file=sys.stderr, flush=True)
+                print("[2/2] Writing", file=sys.stderr, flush=True)
+                fail = "--fail" in sys.argv
+                print(json.dumps({"agent": "a", "status": "error" if fail else "ok", "error": "Stopped" if fail else None,
+                                  "output": "done", "cost_usd": 0.1, "seconds": 1, "artifacts": {"trace": "/t.json"}}))
+            """))
+            fleet = fleet_with(f"""
+                [tools.agent]
+                description = "A fake agent."
+                command = [{sys.executable!r}, "agent.py"]
+                timeout_seconds = 30
+                [tools.agent.args.fail]
+                type = "bool"
+                flag = "--fail"
+                default = false
+            """, Path(d))
+            seen = []
+
+            async def progress(done, total, message):
+                seen.append((done, total, message))
+
+            async def main():
+                async with Client(server.build(fleet)) as client:
+                    ok = await client.call_tool("agent", {}, progress_callback=progress)
+                    failed = await client.call_tool("agent", {"fail": True})
+                return ok, failed
+
+            ok, failed = asyncio.run(main())
+        self.assertFalse(ok.is_error)
+        self.assertTrue(ok.content[0].text.endswith("\n\ndone"))
+        self.assertEqual(seen, [(0, 2, "[1/2] Planning"), (1, 2, "[2/2] Writing")])
+        self.assertTrue(failed.is_error)
+        self.assertIn("Stopped (spent $0.10)\ntrace: /t.json", failed.content[0].text)
 
 
 if __name__ == "__main__":
