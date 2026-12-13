@@ -45,7 +45,7 @@ Measured with `measure.py` on my Mac (arm64, Darwin 25.5.0, Python 3.11.16, mcp 
 | Lines of Python to add an agent | 0 | 0: all four tools are TOML blocks |
 | Caps a caller can exceed | 0 | 0 in the offline tests (the clamp at each max, the refusal below each min, the `-` refusal) |
 | Agents left running after a cancel, a timeout or the server exiting | 0 | 0 in the offline tests, checked by pid, including the agent's own child |
-| Fresh install in CI | passes on every push | Not run on GitHub yet. The same steps passed on my Mac (built with uv instead of `build`, without `twine check`) |
+| Fresh install in CI | passes on every push | Passed on GitHub in [run 49163089391](https://github.com/juddg-commits/year-of-ai/actions/runs/49163089391): build, `twine check --strict`, a fresh venv, `--check` and the tool list |
 | Startup to a tool list over stdio | no target | 364 ms and 306 ms (median of 10 starts) |
 | Per-call overhead | no target | 2.2 ms and 2.4 ms: median of 20 calls through the server minus 20 runs of the same CLI directly, alternating |
 | Cancel to agent gone | no target | 24 ms and 17 ms (median of 10) |
