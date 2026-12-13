@@ -113,6 +113,21 @@ class RunAgent(unittest.TestCase):
         self.assertEqual(result, OK)
         self.assertEqual(seen, [(0, 3, "[1/3] Planning"), (1, 3, "[2/3] Searching")])
 
+    def test_a_child_left_holding_the_pipes_doesnt_lose_the_result(self):
+        # The agent prints its result and exits, but a child it started keeps stdout open.
+        with tempfile.TemporaryDirectory() as d:
+            pid_file = Path(d) / "child"
+            script = textwrap.dedent(f"""
+                import json, subprocess, sys
+                child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+                open({str(pid_file)!r}, "w").write(str(child.pid))
+                print(json.dumps({OK!r}), flush=True)
+            """)
+            start = time.monotonic()
+            self.assertEqual(run([sys.executable, "-c", script], timeout=30), OK)
+            self.assertLess(time.monotonic() - start, runner.DRAIN_SECONDS + 3)
+            self.assertTrue(wait_gone(int(pid_file.read_text())), "the child it left is still running")
+
     def test_the_agent_gets_no_stdin(self):
         # The server's stdin is the MCP protocol: an agent that reads it would steal the client's messages.
         script = "import sys, json\ndata = sys.stdin.read()\nprint(json.dumps({'status': 'ok', 'output': repr(data)}))"

@@ -220,7 +220,7 @@ def parse_arg(tool: str, name: str, spec, fail) -> Arg:
               "float": lambda v: is_number(v) and math.isfinite(v),
               "bool": lambda v: isinstance(v, bool)}[kind](default)
         if not ok:
-            fail(f"{label}.default must be a {kind}", here, "default")
+            fail(f"{label}.default must be {'an' if kind == 'int' else 'a'} {kind}", here, "default")
         if low is not None and default < low or high is not None and default > high:
             fail(f"{label}.default ({default}) is outside min..max", here, "default")
         if kind == "float":

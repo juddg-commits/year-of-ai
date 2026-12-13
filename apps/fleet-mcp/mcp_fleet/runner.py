@@ -24,6 +24,7 @@ STAGE = re.compile(r"^\[(\d+)/(\d+)\]")   # progress lines look like "[3/6] Reco
 MAX_STDOUT_BYTES = 16_000_000             # the result is the last line; a runaway agent can't fill memory
 MAX_LINE_CHARS = 2_000                    # of one stderr line kept for an error message
 CHUNK = 65_536
+DRAIN_SECONDS = 2.0                       # after the agent exits, how long its pipes get to finish
 
 # Every agent process group still running, by its pgid (the leader's pid): what stop_all() kills
 # when the server itself is told to exit.
@@ -96,13 +97,36 @@ async def run(argv: list, cwd, timeout: float, *, name: str, progress=None, grac
             except Exception:   # the client went away or refused it: the run goes on
                 pass
 
+    finished = anyio.Event()   # both pipes read to the end
+    readers = [read_stdout, read_stderr]
+
+    async def read(reader):
+        try:
+            await reader()
+        except Exception as e:   # a pipe that fails mustn't end a run that may have spent money
+            tail.append(f"(reading the agent's output failed: {type(e).__name__}: {e})")
+        finally:
+            readers.remove(reader)
+            if not readers:
+                finished.set()
+
+    async def exit_then_drain(group):
+        # proc.wait() alone also waits for the pipes to close, so a child the agent left behind holding
+        # them would hang the call past the agent's exit and lose its result. Poll the exit instead.
+        while proc.returncode is None:
+            with anyio.move_on_after(0.05):
+                await proc.wait()
+        with anyio.move_on_after(DRAIN_SECONDS):
+            await finished.wait()
+        group.cancel_scope.cancel()
+
     try:
         try:
             with anyio.fail_after(timeout):
-                async with anyio.create_task_group() as readers:
-                    readers.start_soon(read_stdout)
-                    readers.start_soon(read_stderr)
-                    await proc.wait()
+                async with anyio.create_task_group() as group:
+                    for reader in list(readers):
+                        group.start_soon(read, reader)
+                    group.start_soon(exit_then_drain, group)
         except TimeoutError:
             raise RunError(f"{name} ran past {timeout:g}s and was stopped. What it spent is unknown here; "
                            "its trace, if it saved one, is in its runs folder.") from None
@@ -146,6 +170,11 @@ async def stop(proc, grace: float) -> None:
             with anyio.CancelScope(shield=True):
                 with anyio.move_on_after(5):
                     await proc.wait()
+        # Release the pipes now: a transport left open (pipes a stray child held when the readers stopped)
+        # would be closed later by the garbage collector, after the event loop is gone. No public API has it.
+        transport = getattr(proc, "_transport", None)
+        if transport is not None:
+            transport.close()
 
 
 def signal_group(pgid: int, sig) -> None:

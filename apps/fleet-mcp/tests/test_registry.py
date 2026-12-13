@@ -126,7 +126,7 @@ class Load(unittest.TestCase):
             (GOOD.replace('type = "string"', 'type = "list"'), "needs a type", 13),
             (GOOD.replace('max = 4\n', 'max = 0\n'), "max (0) is below min (1)", 21),
             (GOOD.replace('default = 4\n', 'default = 9\n'), "outside min..max", 19),
-            (GOOD.replace('default = 4\n', 'default = "4"\n'), "default must be a int", 19),
+            (GOOD.replace('default = 4\n', 'default = "4"\n'), "default must be an int", 19),
             (GOOD.replace('min = 1\n', 'min = 1.5\n'), "must be a whole number", 20),
             (GOOD.replace('default = 0.5\n', 'default = nan\n'), "default must be a float", 27),
             (GOOD.replace('max = 0.5\n', 'max = inf\n'), "must be a number", 29),
