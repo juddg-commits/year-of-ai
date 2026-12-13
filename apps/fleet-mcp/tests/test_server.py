@@ -98,8 +98,11 @@ class RunAgent(unittest.TestCase):
                 run(fake_agent(stdout=json.dumps(failed), code=1))
 
     def test_a_stderr_line_past_the_stream_limit_does_not_end_the_run(self):
-        result = run(fake_agent(stdout=json.dumps(OK), stderr="x" * 300_000 + "\n[2/3] still going\n"))
-        self.assertEqual(result, OK)
+        # The script builds the long line itself: Linux caps one argv string at 128 KB, so passing it in
+        # failed to start on CI ("Argument list too long") before the reader was ever tested.
+        script = (f"import sys\nsys.stderr.write('x' * 300_000 + '\\n[2/3] still going\\n')\nsys.stderr.flush()\n"
+                  f"sys.stdout.write({json.dumps(OK)!r})")
+        self.assertEqual(run([sys.executable, "-c", script]), OK)
 
     def test_progress_lines_are_relayed_and_a_failing_relay_never_stops_the_run(self):
         seen = []
