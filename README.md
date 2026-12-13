@@ -51,7 +51,7 @@ Mother is my orchestrator. It's a Claude Code subagent, and its definition and t
 - I count causes before I pick a fix. With the research agent, counting showed that the fix I'd planned was aimed at the wrong cause.
 - Numbers only go in if I measured them, and each one names its run. If I can't trace a result to a saved run, it comes out, and when a rerun disagrees, the new number replaces the old one everywhere.
 - I don't take the model's word for anything. A fix counts when a fresh sandbox run passes, and something counts as logged when a tool call actually saved it.
-- When a review catches a mistake, it becomes a rule in [CLAUDE.md](CLAUDE.md#rules-learned-the-hard-way) so it doesn't happen twice. There are 32 so far, and most come with the incident that taught them.
+- When a review catches a mistake, it becomes a rule in [CLAUDE.md](CLAUDE.md#rules-learned-the-hard-way) so it doesn't happen twice. There are 37 so far, and most come with the incident that taught them.
 
 ## What I'd do with another month
 
