@@ -40,11 +40,11 @@ There's no injection test for the fleet, so its catch rate is not measured. Text
 
 ## Run it
 
-Needs Python 3.10+. The agents it calls need their own setup (see each README).
+Needs Python 3.11+. The agents it calls need their own setup (see each README).
 
 ```bash
 cd apps/fleet-mcp
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover tests      # offline tests with fake agents, free
 ```
 

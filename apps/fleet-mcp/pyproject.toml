@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-fleet"
+dynamic = ["version"]
+description = "One MCP server for every command-line agent you list in a TOML file, with caps a caller can't raise."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Judd Gurtman" }]
+keywords = ["mcp", "model-context-protocol", "agents", "claude", "cli"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = ["mcp>=2.3,<3"]
+
+[project.urls]
+Source = "https://github.com/juddg-commits/year-of-ai/tree/main/apps/fleet-mcp"
+Issues = "https://github.com/juddg-commits/year-of-ai/issues"
+
+[project.scripts]
+mcp-fleet = "mcp_fleet.server:main"
+
+[tool.hatch.version]
+path = "mcp_fleet/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["mcp_fleet"]
+
+[tool.hatch.build.targets.sdist]
+include = ["mcp_fleet", "README.md", "LICENSE", "pyproject.toml"]

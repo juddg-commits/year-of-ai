@@ -1,6 +1,8 @@
 # Free checks on every push and pull request. No job here has an API key.
 #   tests:   each app's offline tests on a fresh machine, set up exactly as its README says
 #            (a clean-clone check). tests/conftest.py refuses any live network call.
+#   fleet-package: builds the mcp-fleet wheel, installs it into a fresh venv outside the repo,
+#            checks the repo's fleet.toml with it, and lists the tools over stdio (what PyPI would ship).
 #   sandbox: builds the code fixer's container and verifies every eval case. Slow, and separate,
 #            so it never holds up the tests.
 name: CI
@@ -26,8 +28,8 @@ jobs:
       matrix:
         include:   # the lowest Python each README asks for, and the README's own setup line
           - app: fleet-mcp
-            python: "3.10"
-            setup: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+            python: "3.11"
+            setup: python3.11 -m venv .venv && .venv/bin/pip install -r requirements.txt
           - app: research-agent
             python: "3.10"
             setup: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -51,6 +53,33 @@ jobs:
         run: ${{ matrix.setup }}
       - name: Offline tests (fakes only, free)
         run: .venv/bin/python -m unittest discover tests
+
+  fleet-package:
+    name: mcp-fleet wheel, fresh install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Build the wheel and the sdist
+        run: |
+          python -m pip install build twine
+          python -m build apps/fleet-mcp --outdir dist
+          python -m twine check --strict dist/*
+      - name: Install the wheel into a fresh venv, outside the repo
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv fresh
+          fresh/bin/pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          fresh/bin/mcp-fleet --version
+      - name: Check the repo's fleet.toml with the installed package
+        working-directory: ${{ runner.temp }}
+        run: fresh/bin/mcp-fleet --config "$GITHUB_WORKSPACE/fleet.toml" --check
+      - name: Start it over stdio and list its tools through the SDK's client
+        working-directory: ${{ runner.temp }}
+        run: fresh/bin/python -I "$GITHUB_WORKSPACE/apps/fleet-mcp/smoke.py" --server fresh/bin/mcp-fleet --config "$GITHUB_WORKSPACE/fleet.toml"
 
   sandbox:
     name: code fixer sandbox (eval.py verify)

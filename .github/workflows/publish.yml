@@ -1,0 +1,107 @@
+# Publishes mcp-fleet (apps/fleet-mcp) to PyPI, started by hand only (Actions > Publish mcp-fleet > Run workflow).
+#   build:   free, no secrets. Checks the inputs, builds the wheel and sdist, installs the wheel into a fresh
+#            venv and lists its tools over stdio, then keeps the files as an artifact.
+#   publish: waits in the pypi (or testpypi) environment until a required reviewer approves, then uploads
+#            those exact files through PyPI's trusted publisher. GitHub hands the job a short-lived OIDC token
+#            that PyPI checks against this repo, this file and that environment: no PyPI token exists anywhere.
+# One-time setup, by hand: a pending trusted publisher on PyPI for mcp-fleet (owner juddg-commits, repo year-of-ai,
+# workflow publish.yml, environment pypi), and a pypi environment in this repo's settings with a required reviewer.
+name: Publish mcp-fleet
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to publish: must match apps/fleet-mcp/mcp_fleet/__init__.py"
+        type: string
+        required: true
+      index:
+        description: "pypi, or testpypi for a dry run (needs its own trusted publisher and environment)"
+        type: choice
+        options: [pypi, testpypi]
+        default: pypi
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-mcp-fleet   # one release at a time; a second waits instead of cancelling the first
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          INDEX: ${{ inputs.index }}
+          REF: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, urllib.error, urllib.request
+
+          def stop(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          if os.environ["REF"] != os.environ["DEFAULT_BRANCH"]:
+              stop(f"releases come only from {os.environ['DEFAULT_BRANCH']}, not {os.environ['REF']}")
+          source = open("apps/fleet-mcp/mcp_fleet/__init__.py").read()
+          found = re.search(r'^__version__ = "([^"]+)"', source, re.M)
+          if not found or found[1] != os.environ["VERSION"]:
+              stop(f"the package says {found[1] if found else 'nothing'}, the input says {os.environ['VERSION']}")
+          host = "test.pypi.org" if os.environ["INDEX"] == "testpypi" else "pypi.org"
+          try:
+              urllib.request.urlopen(f"https://{host}/pypi/mcp-fleet/{found[1]}/json", timeout=30)
+              stop(f"mcp-fleet {found[1]} is already on {host}; a version can't be uploaded twice")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  stop(f"couldn't ask {host} about the version: HTTP {e.code}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### The release to approve\n\nmcp-fleet {found[1]} to {host}, from {os.environ['REF']} "
+                      f"at {os.environ.get('GITHUB_SHA', '?')[:12]}.\n")
+          PY
+      - name: Build the wheel and the sdist
+        run: |
+          python -m pip install build twine
+          python -m build apps/fleet-mcp --outdir dist
+          python -m twine check --strict dist/*
+          ls -l dist
+      - name: Install the wheel into a fresh venv and list its tools over stdio
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv fresh
+          fresh/bin/pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          fresh/bin/mcp-fleet --config "$GITHUB_WORKSPACE/fleet.toml" --check
+          fresh/bin/python -I "$GITHUB_WORKSPACE/apps/fleet-mcp/smoke.py" --server fresh/bin/mcp-fleet --config "$GITHUB_WORKSPACE/fleet.toml"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mcp-fleet-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: ${{ inputs.index }}
+      url: ${{ inputs.index == 'testpypi' && 'https://test.pypi.org/p/mcp-fleet' || 'https://pypi.org/p/mcp-fleet' }}
+    permissions:
+      id-token: write   # the trusted publisher's OIDC token; this job has no other permission and no secret
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: mcp-fleet-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: ${{ inputs.index == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
