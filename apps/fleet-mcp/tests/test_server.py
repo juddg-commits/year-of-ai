@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
-from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 OK = {"agent": "fake-agent", "status": "ok", "output": "# Brief\nAll cited [S1].", "error": None,
       "cost_usd": 0.42, "seconds": 12.3, "artifacts": {"brief": "/runs/x.md", "trace": "/runs/x.json"}}
@@ -75,9 +75,9 @@ class Tools(unittest.TestCase):
     def test_the_client_never_sees_the_context_parameter(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
         self.assertEqual(set(tools), {"research", "recent_research", "fix_code"})
-        self.assertEqual(set(tools["research"].inputSchema["properties"]), {"question", "sub_questions", "searches"})
-        self.assertEqual(set(tools["fix_code"].inputSchema["properties"]), {"repo_path", "test_command", "max_usd"})
-        self.assertEqual(tools["fix_code"].inputSchema["required"], ["repo_path"])
+        self.assertEqual(set(tools["research"].input_schema["properties"]), {"question", "sub_questions", "searches"})
+        self.assertEqual(set(tools["fix_code"].input_schema["properties"]), {"repo_path", "test_command", "max_usd"})
+        self.assertEqual(tools["fix_code"].input_schema["required"], ["repo_path"])
 
     def call_fix(self, repo, **kw):
         seen = {}

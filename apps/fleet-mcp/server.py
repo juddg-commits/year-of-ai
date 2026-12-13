@@ -20,8 +20,8 @@ import re
 from collections import deque
 from pathlib import Path
 
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 APPS = Path(__file__).resolve().parent.parent
 RESEARCH = APPS / "research-agent"
@@ -33,7 +33,7 @@ MAX_OUTPUT_CHARS = 40_000      # Claude Code caps a tool result at ~25k tokens; 
 MAX_SUB_QUESTIONS, MAX_SEARCHES = 4, 3   # the cost ceiling: a caller can ask for less, never more
 STAGE = re.compile(r"^\[(\d+)/(\d+)\]")   # progress lines look like "[3/6] Recovering…"
 
-mcp = FastMCP("fleet")
+mcp = MCPServer("fleet")   # named explicitly: mcp 2.x changed the default name
 
 
 async def run_agent(app: Path, args: list, ctx: Context | None = None, *,
