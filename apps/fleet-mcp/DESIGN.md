@@ -74,7 +74,7 @@ The line count went up almost five times. Most of it is the TOML checks (294 lin
 - The server passes each string to the agent as one argument and never runs a shell. An agent that handed that string to a shell itself would undo that, and the server can't check it. `fix.py` and `sandbox.py` both split with `shlex` and run argv lists.
 - There's no injection test for the fleet (README, threat model).
 - The path checks go by names and places. A secret kept in an ordinary file inside a project folder still gets copied, and a folder of secrets outside the home folder's hidden ones is only refused if `deny_paths` or `within` says so.
-- macOS and Linux only. Process groups and the signals are POSIX.
+- macOS and Linux only. Process groups and the signals are POSIX, so on Windows the server exits at startup and says why, instead of failing on the first call it has to stop.
 - `--check` exits 0 when an agent's program isn't installed, because a fresh checkout has no agent venvs. It lists them instead.
 
 ## Questions this design should answer

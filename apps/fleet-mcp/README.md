@@ -6,7 +6,7 @@ My agents are standalone apps, each with its own folder, dependencies, tests and
 
 ## Install
 
-Needs Python 3.11+ on macOS or Linux.
+Needs Python 3.11+ on macOS or Linux. It stops agents through POSIX process groups, so on Windows it exits at startup and says so.
 
 ```bash
 uvx mcp-fleet --config fleet.toml --check     # or: pip install mcp-fleet

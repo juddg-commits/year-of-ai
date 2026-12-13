@@ -2,6 +2,8 @@
 Run: .venv/bin/python -m unittest discover tests"""
 
 import asyncio
+import contextlib
+import io
 import json
 import math
 import os
@@ -433,6 +435,18 @@ class PathContainment(unittest.TestCase):
             self.call(fleet, self.home / "elsewhere")
         tools = {t.name: t for t in asyncio.run(server.build(fleet).list_tools())}
         self.assertIn(f"inside {self.home / 'code'}.", tools["echo"].input_schema["properties"]["repo"]["description"])
+
+
+class Startup(unittest.TestCase):
+    def test_without_posix_it_stops_at_startup_and_says_why(self):
+        err = io.StringIO()
+        with mock.patch.object(server.os, "name", "nt"), mock.patch.object(registry, "load") as load, \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = server.main(["--config", str(REPO_TOML), "--check"])
+        self.assertEqual(code, 2)
+        self.assertIn("needs macOS or Linux", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        load.assert_not_called()
 
 
 class TheRepoFleet(unittest.TestCase):

@@ -225,6 +225,12 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list the tools, their arguments and caps, and exit")
     p.add_argument("--version", action="version", version=f"mcp-fleet {__version__}")
     args = p.parse_args(argv)
+    if os.name != "posix":
+        # Each agent runs in its own process group and is stopped with SIGINT, then SIGKILL (os.killpg):
+        # without those, a cancelled call would leave its agent running and spending.
+        print("mcp-fleet: needs macOS or Linux; it stops agents through POSIX process groups, which "
+              "this system doesn't have", file=sys.stderr)
+        return 2
     try:
         fleet = registry.load(args.config)
     except registry.ConfigError as e:
