@@ -49,12 +49,12 @@ Measured with `measure.py` on my Mac (arm64, Darwin 25.5.0, Python 3.11.16, mcp 
 | Startup to a tool list over stdio | no target | 364 ms and 306 ms (median of 10 starts) |
 | Per-call overhead | no target | 2.2 ms and 2.4 ms: median of 20 calls through the server minus 20 runs of the same CLI directly, alternating |
 | Cancel to agent gone | no target | 24 ms and 17 ms (median of 10) |
-| Lines of Python | | 157 before, 735 after |
-| Offline tests | every behaviour above | 50 in fleet-mcp, plus 3 for `--recent` in the research agent and 6 for `sandbox.py` in the code fixer |
+| Lines of Python | | 157 before, 816 after (735 before the review fixes on 2026-12-13) |
+| Offline tests | every behaviour above | 58 in fleet-mcp, plus 3 for `--recent` in the research agent and 7 for `sandbox.py` in the code fixer |
 
 The overhead is small next to the agents themselves: a research run takes minutes. My first version of `measure.py` ran the 20 direct calls and then the 20 server calls, and the direct median moved from 22 ms to 31 ms between two runs, which is bigger than the thing being measured. It alternates now. Those first two runs weren't kept.
 
-The line count went up almost five times. Most of it is the TOML checks (294 lines, so every mistake names its line) and the stopping logic.
+The line count went up a little over five times. Most of it is the TOML checks (320 lines, so every mistake names its line) and the stopping logic.
 
 ## Found while building it
 
