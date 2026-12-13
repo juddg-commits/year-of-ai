@@ -2,7 +2,7 @@
 
 The agent starts in its own process group, with stdin closed (the server's stdin is the MCP
 protocol) and stdout and stderr piped. Lines like "[3/6] Searching…" on stderr become progress.
-The last stdout line is the result JSON.
+The last stdout line is the result JSON (or all of stdout, when the agent pretty-printed it).
 
 However the call ends (done, past its timeout, cancelled by the client, the server shutting
 down) the `finally` stops the whole group: an interrupt first, so the agent's own cleanup runs
@@ -136,13 +136,24 @@ async def run(argv: list, cwd, timeout: float, *, name: str, progress=None, grac
     return read_result(name, out, proc.returncode, tail, time.monotonic() - started)
 
 
+def parse_result(out: bytes):
+    """The result object from the agent's stdout: its last line, or else the whole of stdout, so a
+    result printed as pretty JSON isn't lost. None when neither is a JSON object."""
+    text = out.decode(errors="replace").strip()
+    lines = text.splitlines()
+    for candidate in ([lines[-1]] if lines else []) + [text]:
+        try:
+            result = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(result, dict):
+            return result
+    return None
+
+
 def read_result(name: str, out: bytes, code, tail, seconds: float) -> dict:
-    lines = out.decode(errors="replace").strip().splitlines()
-    try:
-        result = json.loads(lines[-1])
-    except (IndexError, json.JSONDecodeError):
-        result = None
-    if not isinstance(result, dict):
+    result = parse_result(out)
+    if result is None:
         last = "\n".join(tail) or "(nothing on stderr)"
         raise RunError(f"{name} exited {code} after {seconds:.0f}s without a result. What it spent is unknown here. "
                        f"Last output:\n{last}")

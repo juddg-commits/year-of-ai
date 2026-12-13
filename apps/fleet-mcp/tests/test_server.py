@@ -74,6 +74,13 @@ class RunAgent(unittest.TestCase):
         with self.assertRaisesRegex(runner.RunError, "without a result(.|\n)*spent is unknown(.|\n)*Traceback: boom"):
             run(fake_agent(stderr="[1/6] Planning…\nTraceback: boom\n", code=1))
 
+    def test_a_pretty_printed_result_is_still_the_result(self):
+        # An agent that prints its result with indent=2 has finished (and maybe paid): the last line alone is "}".
+        self.assertEqual(run(fake_agent(stdout=json.dumps(OK, indent=2) + "\n", stderr="[1/1] Done\n")), OK)
+        failed = {**OK, "status": "error", "error": "Stopped", "cost_usd": 0.3}
+        with self.assertRaisesRegex(runner.RunError, r"Stopped \(spent \$0\.30\)"):
+            run(fake_agent(stdout=json.dumps(failed, indent=2), code=1))
+
     def test_a_result_that_isnt_an_object_is_no_result(self):
         for stdout in ['[1, 2]', '"ok"', '{"status": "ok"', '']:
             with self.subTest(stdout=stdout), self.assertRaisesRegex(runner.RunError, "without a result"):

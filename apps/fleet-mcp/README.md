@@ -78,7 +78,7 @@ Every tool is a CLI that prints progress on stderr and exactly one JSON object o
  "cost_usd": 0.22, "seconds": 73.4, "artifacts": {"brief": "…/runs/x.md", "trace": "…/runs/x.json"}}
 ```
 
-- The last stdout line is the result. A `status` other than `"ok"` comes back as a tool error that says what was spent (`cost_usd`) and where the trace is.
+- The last stdout line is the result. If that line isn't a JSON object, the server tries the whole of stdout, so a result printed as pretty JSON still counts. A `status` other than `"ok"` comes back as a tool error that says what was spent (`cost_usd`) and where the trace is.
 - Lines on stderr that start like `[3/6]` become MCP progress notifications.
 - Output past `max_output_chars` is cut and points at the first artifact that isn't the trace. Claude Code caps a tool result at about 25k tokens.
 
