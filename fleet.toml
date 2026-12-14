@@ -61,7 +61,7 @@ description = """Fix a small Python repo whose tests fail, and return a patch ch
 Never edits the repo: it works on a copy and returns a patch to review and apply (git apply),
 the before/after test results and the trace. Python with pytest-compatible tests only; the
 sandbox has Python 3.12 and pytest and no network, so tests that need other packages can't run.
-Costs real money: about $0.06 a fix on the dev eval, at most max_usd ($0.50 is the ceiling).
+Costs real money: about $0.08 a fix on the held-out set, at most max_usd ($0.50 is the ceiling).
 Fails without spending if the tests already pass or the command collects no tests."""
 cwd = "apps/code-fixer"
 command = [".venv/bin/python", "fix.py", "--json"]

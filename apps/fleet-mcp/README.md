@@ -32,7 +32,7 @@ The repo's [fleet.toml](https://github.com/juddg-commits/year-of-ai/blob/main/fl
 |---|---|---|
 | `research(question, sub_questions=4, searches=3)` | Runs the [research agent](https://github.com/juddg-commits/year-of-ai/tree/main/apps/research-agent): a brief where every sentence cites its source | $1.25 and 2.5 min at 4 × 3 on the tuned run (runs/20260928-092603, before quote recovery); $0.37 and 7.5 min at 2 × 1 on the shipped code (runs/20260928-102158) |
 | `recent_research(limit=10)` | Lists past briefs and their files, so a caller can reuse one instead of paying again | free |
-| `fix_code(repo_path, test_command="python -m pytest -q", max_usd=0.50)` | Runs the [code fixer](https://github.com/juddg-commits/year-of-ai/tree/main/apps/code-fixer): a Python repo with failing tests in, a patch checked in a fresh sandbox out. It never edits the repo | ~$0.06 a fix on the dev eval; capped at $0.50 |
+| `fix_code(repo_path, test_command="python -m pytest -q", max_usd=0.50)` | Runs the [code fixer](https://github.com/juddg-commits/year-of-ai/tree/main/apps/code-fixer): a Python repo with failing tests in, a patch checked in a fresh sandbox out. It never edits the repo | ~$0.08 a fix on the held-out set; capped at $0.50 |
 | `run_in_sandbox(repo_path, command="python -m pytest -q", timeout_seconds=60)` | Runs one command against a copy of a repo in the code fixer's locked-down container and returns the exit code, the pytest summary and the output | free |
 
 ## fleet.toml
